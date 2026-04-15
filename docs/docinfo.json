@@ -1,0 +1,4 @@
+{
+  "title": "goodmorning-claude",
+  "description": "Schedule a morning ping to the Claude CLI to trigger the 5-hour usage window"
+}

@@ -1,0 +1,82 @@
+[tool.hatch.build]
+# Include _version.py in builds even though it's gitignored (generated at build time)
+artifacts = ["goodmorning_claude/_version.py"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["goodmorning_claude"]
+
+[project]
+name = "goodmorning-claude"
+requires-python = ">=3.12"
+dynamic = ["version"]
+license = "Unlicense"
+authors = [
+    { name = "WaterJuice" },
+]
+description = "Schedule a morning ping to the Claude CLI to trigger the 5-hour usage window (macOS only)"
+readme = "ReadMe.md"
+keywords = ["claude", "cli", "scheduler", "launchd", "macos"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: The Unlicense (Unlicense)",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Utilities",
+    "Typing :: Typed",
+]
+dependencies = [
+]
+
+[project.urls]
+Source = "https://github.com/WaterJuice/goodmorning-claude"
+
+[project.scripts]
+goodmorning-claude = "goodmorning_claude.cli:main"
+
+[build-system]
+requires = ["hatchling", "uv-dynamic-versioning"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "uv-dynamic-versioning"
+
+[tool.uv-dynamic-versioning]
+vcs = "git"
+pattern = "default-unprefixed"
+
+[tool.uv]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+extend-select = ["F", "E", "W", "I", "Q", "B", "TC", "UP"]
+ignore = ["E501", "B009", "B010", "UP007", "UP036", "TC001", "TC003"]
+
+[tool.ruff.lint.isort]
+no-lines-before = ["future","standard-library","third-party","first-party","local-folder"]
+force-single-line = true
+
+[tool.pyright]
+typeCheckingMode = "strict"
+reportUnusedImport = "error"
+pythonVersion = "3.12"
+exclude = [".venv", "tests"]
+
+[tool.cal-publish-python]
+profile = "waterjuice"
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "black",
+    "pyright[nodejs]",
+    "pytest",
+    "cal-mkdocs ; python_version >= '3.12'",
+    "cal-publish-python>=0.4.0 ; python_version >= '3.12'",
+]
