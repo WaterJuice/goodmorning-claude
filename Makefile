@@ -34,7 +34,7 @@ build: check-dependencies format-check lint version docs
 # Publish (requires output/ from make build)
 .PHONY: publish
 publish: check-dependencies
-	uv run cal-publish-python --set-latest output/
+	uv run wj-publish output/
 
 # Generate CLI help files for documentation
 .PHONY: docs-help
@@ -47,7 +47,7 @@ docs-help: check-dependencies version
 .PHONY: docs
 docs: docs-help
 	rm -rf html/
-	VERSION=$(VERSION_STR) uv run cal-mkdocs -f docs/mkdocs.yml -d docs/mkdocs -o html/
+	VERSION=$(VERSION_STR) uv run wj-mkdocs -f docs/mkdocs.yml -d docs/mkdocs -o html/
 	cp docs/docinfo.* html/
 	rm -rf docs/mkdocs/_include html/_include
 

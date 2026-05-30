@@ -17,7 +17,7 @@ description = "Schedule a morning ping to the Claude CLI to trigger the 5-hour u
 readme = "ReadMe.md"
 keywords = ["claude", "cli", "scheduler", "launchd", "macos"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: The Unlicense (Unlicense)",
@@ -33,6 +33,7 @@ dependencies = [
 ]
 
 [project.urls]
+Documentation = "https://docs.waterjuice.org/goodmorning-claude/latest/"
 Source = "https://github.com/WaterJuice/goodmorning-claude"
 
 [project.scripts]
@@ -68,7 +69,7 @@ reportUnusedImport = "error"
 pythonVersion = "3.12"
 exclude = [".venv", "tests"]
 
-[tool.cal-publish-python]
+[tool.wj-publish]
 profile = "waterjuice"
 
 [dependency-groups]
@@ -77,6 +78,6 @@ dev = [
     "black",
     "pyright[nodejs]",
     "pytest",
-    "cal-mkdocs ; python_version >= '3.12'",
-    "cal-publish-python>=0.4.0 ; python_version >= '3.12'",
+    "wj-mkdocs ; python_version >= '3.12'",
+    "wj-publish ; python_version >= '3.12'",
 ]
