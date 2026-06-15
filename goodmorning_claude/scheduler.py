@@ -10,6 +10,7 @@
 #   Version History
 #   ---------------
 #   Apr 2026 - Created
+#   Jun 2026 - Support multiple daily fire times (StartCalendarInterval array)
 # ----------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------
@@ -54,7 +55,7 @@ class Status:
     """Snapshot of the installed schedule, built from a single plist read."""
 
     installed: bool
-    time: tuple[int, int] | None
+    times: tuple[tuple[int, int], ...]
     claude_bin: str | None
 
 
@@ -64,9 +65,14 @@ class Status:
 
 
 # ----------------------------------------------------------------------------------------
-def install(hour: int, minute: int) -> tuple[bool, str]:
-    """Install the daily schedule. Returns (ok, message)."""
-    vlog(f"install: hour={hour:02d} minute={minute:02d}")
+def install(times: list[tuple[int, int]]) -> tuple[bool, str]:
+    """Install the daily schedule at one or more fire times. Returns (ok, message).
+
+    Duplicate times are collapsed and the set is sorted, so the plist always lists
+    each (hour, minute) once in chronological order.
+    """
+    times = sorted(set(times))
+    vlog(f"install: times={[f'{h:02d}:{m:02d}' for h, m in times]}")
     vlog(f"install: ensuring directories {_PLIST_PATH.parent} and {_LOG_DIR}")
     _PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
     _LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -84,10 +90,11 @@ def install(hour: int, minute: int) -> tuple[bool, str]:
     argv = _run_argv()
     vlog(f"install: ProgramArguments={argv}")
 
+    calendar = [{"Hour": hour, "Minute": minute} for hour, minute in times]
     plist: dict[str, object] = {
         "Label": LABEL,
         "ProgramArguments": argv,
-        "StartCalendarInterval": {"Hour": hour, "Minute": minute},
+        "StartCalendarInterval": calendar,
         "RunAtLoad": False,
         "EnvironmentVariables": env,
         "StandardOutPath": str(_LOG_PATH),
@@ -132,9 +139,9 @@ def is_installed() -> bool:
 
 
 # ----------------------------------------------------------------------------------------
-def scheduled_time() -> tuple[int, int] | None:
-    """Return (hour, minute) of the installed schedule, or None if not installed."""
-    return _extract_time(_load_plist())
+def scheduled_times() -> tuple[tuple[int, int], ...]:
+    """Return the (hour, minute) fire times of the installed schedule, or () if none."""
+    return _extract_times(_load_plist())
 
 
 # ----------------------------------------------------------------------------------------
@@ -149,7 +156,7 @@ def status() -> Status:
     data = _load_plist()
     return Status(
         installed=data is not None,
-        time=_extract_time(data),
+        times=_extract_times(data),
         claude_bin=_extract_claude_bin(data),
     )
 
@@ -170,19 +177,29 @@ def _load_plist() -> dict[str, Any] | None:
 
 
 # ----------------------------------------------------------------------------------------
-def _extract_time(data: dict[str, Any] | None) -> tuple[int, int] | None:
-    """Extract (hour, minute) from a loaded plist dict, or None if absent."""
+def _extract_times(data: dict[str, Any] | None) -> tuple[tuple[int, int], ...]:
+    """Extract the (hour, minute) fire times from a loaded plist dict.
+
+    Handles both the array form (multiple times) and the legacy single-dict form
+    written by older versions. Returns an empty tuple when nothing valid is found.
+    """
     if data is None:
-        return None
-    interval = data.get("StartCalendarInterval")
-    if not isinstance(interval, dict):
-        return None
-    interval_d = cast("dict[str, Any]", interval)
-    hour = interval_d.get("Hour")
-    minute = interval_d.get("Minute")
-    if isinstance(hour, int) and isinstance(minute, int):
-        return (hour, minute)
-    return None
+        return ()
+    interval: Any = data.get("StartCalendarInterval")
+    # launchd accepts either a single dict or an array of dicts; normalise to a list.
+    entries: list[Any] = (
+        cast("list[Any]", interval) if isinstance(interval, list) else [interval]
+    )
+    times: list[tuple[int, int]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        entry_d = cast("dict[str, Any]", entry)
+        hour = entry_d.get("Hour")
+        minute = entry_d.get("Minute")
+        if isinstance(hour, int) and isinstance(minute, int):
+            times.append((hour, minute))
+    return tuple(times)
 
 
 # ----------------------------------------------------------------------------------------

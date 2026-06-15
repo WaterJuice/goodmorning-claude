@@ -5,22 +5,27 @@ goodmorning-claude provides four subcommands for managing and firing the daily p
 ## `install` — Install the daily schedule
 
 ```bash
-goodmorning-claude install [--time HH:MM]
+goodmorning-claude install [--time HH:MM ...]
 ```
 
-Writes a LaunchAgent plist to `~/Library/LaunchAgents/com.waterjuice.goodmorning-claude.plist` and loads it with `launchctl bootstrap`. The schedule fires at the specified wall-clock time every day. Default is `07:05` if `--time` is omitted.
+Writes a LaunchAgent plist to `~/Library/LaunchAgents/com.waterjuice.goodmorning-claude.plist` and loads it with `launchctl bootstrap`. The schedule fires at each specified wall-clock time every day. Default is `07:05 12:05 17:05` if `--time` is omitted — three pings spaced ~5 hours apart so each opens a fresh window that carries through to the next.
 
 ```bash
-# Default: 07:05 every morning
+# Default: 07:05, 12:05 and 17:05 every day
 goodmorning-claude install
 
-# Custom time
+# A single custom time
 goodmorning-claude install --time 06:30
+
+# Several custom times (space-separated)
+goodmorning-claude install --time 07:00 13:00 18:00
 ```
 
-| Option         | Description                                  |
-|----------------|----------------------------------------------|
-| `--time`, `-t` | Time of day in `HH:MM` (default: `07:05`)    |
+Times are sorted and de-duplicated, so order does not matter and repeats are collapsed.
+
+| Option         | Description                                                           |
+|----------------|----------------------------------------------------------------------|
+| `--time`, `-t` | One or more times in `HH:MM` (default: `07:05 12:05 17:05`)           |
 
 Install time also resolves the absolute path to `claude` and prepends its directory to the plist's `PATH` environment variable, so the schedule keeps firing correctly even if `claude` is only on your shell PATH because of an init script (nvm, asdf, Homebrew path munging, etc.).
 
@@ -38,10 +43,10 @@ Unloads the LaunchAgent (`launchctl bootout`) and removes the plist. Safe to run
 goodmorning-claude status
 ```
 
-Reports whether the schedule is installed and, if so, what time it is set to.
+Reports whether the schedule is installed and, if so, at what times it is set to fire.
 
 ```
-Installed (launchd) — fires daily at 07:05.
+Installed (launchd) — fires daily at 07:05, 12:05, 17:05.
 ```
 
 ## `run` — Fire the ping now

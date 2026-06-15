@@ -11,6 +11,7 @@
 #   Version History
 #   ---------------
 #   Apr 2026 - Created
+#   Jun 2026 - install --time now accepts multiple times (default 07:05 12:05 17:05)
 # ----------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------
@@ -38,6 +39,10 @@ from .version import VERSION_STR
 _PING_PROMPT = "hi"
 _CLAUDE_CMD = "claude"
 _PING_TIMEOUT = 120
+
+# Default fire times: morning, midday, and late afternoon — spaced ~5 hours apart so
+# each ping opens a fresh usage window that carries through to the next.
+_DEFAULT_TIMES = ((7, 5), (12, 5), (17, 5))
 
 _CommandHandler = Callable[[argparse.Namespace], int]
 
@@ -77,6 +82,12 @@ def _parse_time(value: str) -> tuple[int, int]:
     if not (0 <= minute <= 59):
         raise argparse.ArgumentTypeError(f"Minute must be 0-59, got {minute}")
     return (hour, minute)
+
+
+# ----------------------------------------------------------------------------------------
+def _format_times(times: tuple[tuple[int, int], ...] | list[tuple[int, int]]) -> str:
+    """Render a sequence of (hour, minute) pairs as 'HH:MM, HH:MM, ...'."""
+    return ", ".join(f"{hour:02d}:{minute:02d}" for hour, minute in times)
 
 
 # ----------------------------------------------------------------------------------------
@@ -125,9 +136,13 @@ def _create_parser() -> argparse.ArgumentParser:
         "--time",
         "-t",
         type=_parse_time,
-        default=(7, 5),
+        nargs="+",
+        default=_DEFAULT_TIMES,
         metavar="HH:MM",
-        help="Time of day to fire the ping (default: 07:05)",
+        help=(
+            "One or more times of day to fire the ping, space-separated "
+            "(default: 07:05 12:05 17:05)"
+        ),
     )
 
     sub.add_parser("uninstall", parents=[shared], help="Remove the daily schedule")
@@ -153,13 +168,15 @@ def _create_parser() -> argparse.ArgumentParser:
 # ----------------------------------------------------------------------------------------
 def _cmd_install(args: argparse.Namespace) -> int:
     """Install the daily schedule."""
-    hour, minute = args.time
-    ok, msg = scheduler.install(hour, minute)
+    # Normalise here too (scheduler.install owns the invariant) so the confirmation
+    # message below lists exactly what was written to the plist.
+    times: list[tuple[int, int]] = sorted(set(args.time))
+    ok, msg = scheduler.install(times)
     if not ok:
         print(msg, file=sys.stderr)
         return 1
     print(msg)
-    print(f"Scheduled daily at {hour:02d}:{minute:02d} via launchd.")
+    print(f"Scheduled daily at {_format_times(times)} via launchd.")
     return 0
 
 
@@ -181,11 +198,10 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     if not snap.installed:
         print("Not installed (launchd).")
         return 0
-    if snap.time is None:
+    if not snap.times:
         print("Installed (launchd) — schedule time unknown.")
     else:
-        hour, minute = snap.time
-        print(f"Installed (launchd) — fires daily at {hour:02d}:{minute:02d}.")
+        print(f"Installed (launchd) — fires daily at {_format_times(snap.times)}.")
     if snap.claude_bin is not None:
         print(f"Claude binary: {snap.claude_bin}")
     return 0

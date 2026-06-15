@@ -10,6 +10,7 @@
 #   Version History
 #   ---------------
 #   Apr 2026 - Created
+#   Jun 2026 - Cover multiple-time install and status output
 # ----------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------
@@ -29,13 +30,70 @@ from goodmorning_claude import scheduler
 
 
 # ----------------------------------------------------------------------------------------
+def test_install_defaults_to_three_times(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    captured_times: list[tuple[int, int]] = []
+
+    def _fake_install(times: list[tuple[int, int]]) -> tuple[bool, str]:
+        captured_times.extend(times)
+        return True, "ok"
+
+    monkeypatch.setattr(scheduler, "install", _fake_install)
+    args = cli._create_parser().parse_args(["install"])
+    rc = cli._cmd_install(args)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert captured_times == [(7, 5), (12, 5), (17, 5)]
+    assert "07:05, 12:05, 17:05" in out
+
+
+# ----------------------------------------------------------------------------------------
+def test_install_accepts_multiple_times_sorted_and_deduped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    captured_times: list[tuple[int, int]] = []
+
+    def _fake_install(times: list[tuple[int, int]]) -> tuple[bool, str]:
+        captured_times.extend(times)
+        return True, "ok"
+
+    monkeypatch.setattr(scheduler, "install", _fake_install)
+    args = cli._create_parser().parse_args(
+        ["install", "--time", "17:05", "07:05", "07:05"]
+    )
+    rc = cli._cmd_install(args)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert captured_times == [(7, 5), (17, 5)]
+    assert "07:05, 17:05" in out
+
+
+# ----------------------------------------------------------------------------------------
+def test_status_shows_multiple_times(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        scheduler,
+        "status",
+        lambda: scheduler.Status(
+            installed=True, times=((7, 5), (12, 5), (17, 5)), claude_bin=None
+        ),
+    )
+    rc = cli._cmd_status(argparse.Namespace())
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "fires daily at 07:05, 12:05, 17:05" in out
+
+
+# ----------------------------------------------------------------------------------------
 def test_status_not_installed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(
         scheduler,
         "status",
-        lambda: scheduler.Status(installed=False, time=None, claude_bin=None),
+        lambda: scheduler.Status(installed=False, times=(), claude_bin=None),
     )
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
@@ -51,7 +109,7 @@ def test_status_installed_with_pinned_claude(
         scheduler,
         "status",
         lambda: scheduler.Status(
-            installed=True, time=(7, 5), claude_bin="/opt/homebrew/bin/claude"
+            installed=True, times=((7, 5),), claude_bin="/opt/homebrew/bin/claude"
         ),
     )
     rc = cli._cmd_status(argparse.Namespace())
@@ -68,7 +126,7 @@ def test_status_installed_without_pinned_claude(
     monkeypatch.setattr(
         scheduler,
         "status",
-        lambda: scheduler.Status(installed=True, time=(7, 5), claude_bin=None),
+        lambda: scheduler.Status(installed=True, times=((7, 5),), claude_bin=None),
     )
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out

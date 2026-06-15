@@ -4,13 +4,13 @@ A tiny macOS scheduler that pings the `claude` CLI each morning so the 5-hour us
 
 ## Why?
 
-Claude's usage allowance is measured over a rolling 5-hour window that begins on your first interaction of the day. If your first real prompt lands at 09:37, your window closes at 14:37 — right in the middle of the afternoon. goodmorning-claude fires a throwaway `hi` prompt at a time of your choosing (default 07:05), anchoring the window to the start of your work day.
+Claude's usage allowance is measured over a rolling 5-hour window that begins on your first interaction of the day. If your first real prompt lands at 09:37, your window closes at 14:37 — right in the middle of the afternoon. goodmorning-claude fires a throwaway `hi` prompt at times of your choosing (default 07:05, 12:05 and 17:05), anchoring fresh windows across your work day.
 
 ## Features
 
 - **Set-and-forget scheduling** — one command installs a launchd LaunchAgent
 - **Wall-clock firing** — uses `StartCalendarInterval` so it fires at the actual time, not relative to boot
-- **Configurable time** — pick any hour and minute
+- **One or many times** — schedule a single ping or several through the day (default 07:05, 12:05, 17:05)
 - **Manual trigger** — fire the ping on demand with `run`
 - **Resilient PATH** — resolves `claude` at install time so the schedule works even if your shell init is what normally puts it on PATH
 - **Zero dependencies** — stdlib only
@@ -51,7 +51,7 @@ See the [Usage](usage.md) page for full details on all commands.
 
 ## How It Works
 
-When triggered, goodmorning-claude runs `claude -p "hi"` — a non-interactive print-mode invocation that opens your 5-hour usage window and exits immediately. Scheduling is delegated to launchd: `install` writes a plist to `~/Library/LaunchAgents/com.waterjuice.goodmorning-claude.plist` with `StartCalendarInterval` set to your chosen hour and minute, then loads it with `launchctl bootstrap`.
+When triggered, goodmorning-claude runs `claude -p "hi"` — a non-interactive print-mode invocation that opens your 5-hour usage window and exits immediately. Scheduling is delegated to launchd: `install` writes a plist to `~/Library/LaunchAgents/com.waterjuice.goodmorning-claude.plist` with a `StartCalendarInterval` entry for each chosen time, then loads it with `launchctl bootstrap`.
 
 ### Credentials after reboot
 

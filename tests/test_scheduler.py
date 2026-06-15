@@ -10,6 +10,7 @@
 #   Version History
 #   ---------------
 #   Apr 2026 - Created
+#   Jun 2026 - Cover multiple fire times and legacy single-dict plists
 # ----------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------
@@ -53,30 +54,57 @@ def isolated_scheduler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 # ----------------------------------------------------------------------------------------
 def test_install_writes_plist_with_calendar_interval(isolated_scheduler: Path) -> None:
-    ok, _msg = scheduler.install(7, 5)
+    ok, _msg = scheduler.install([(7, 5)])
     assert ok
     assert isolated_scheduler.exists()
     with isolated_scheduler.open("rb") as f:
         data = plistlib.load(f)
     assert data["Label"] == scheduler.LABEL
-    assert data["StartCalendarInterval"] == {"Hour": 7, "Minute": 5}
+    assert data["StartCalendarInterval"] == [{"Hour": 7, "Minute": 5}]
     assert data["RunAtLoad"] is False
+
+
+# ----------------------------------------------------------------------------------------
+def test_install_writes_multiple_calendar_intervals(isolated_scheduler: Path) -> None:
+    # Out-of-order with a duplicate: install should sort and de-duplicate.
+    ok, _msg = scheduler.install([(17, 5), (7, 5), (12, 5), (7, 5)])
+    assert ok
+    with isolated_scheduler.open("rb") as f:
+        data = plistlib.load(f)
+    assert data["StartCalendarInterval"] == [
+        {"Hour": 7, "Minute": 5},
+        {"Hour": 12, "Minute": 5},
+        {"Hour": 17, "Minute": 5},
+    ]
+    assert scheduler.scheduled_times() == ((7, 5), (12, 5), (17, 5))
+
+
+# ----------------------------------------------------------------------------------------
+def test_extract_times_reads_legacy_single_dict(isolated_scheduler: Path) -> None:
+    # Plists written by older versions stored a single dict, not an array.
+    legacy = {
+        "Label": scheduler.LABEL,
+        "StartCalendarInterval": {"Hour": 8, "Minute": 15},
+    }
+    with isolated_scheduler.open("wb") as f:
+        plistlib.dump(legacy, f)
+    assert scheduler.scheduled_times() == ((8, 15),)
 
 
 # ----------------------------------------------------------------------------------------
 def test_round_trip_status_reads_back_install_time(isolated_scheduler: Path) -> None:
     assert not scheduler.is_installed()
-    assert scheduler.scheduled_time() is None
+    assert scheduler.scheduled_times() == ()
 
-    ok, _ = scheduler.install(9, 30)
+    ok, _ = scheduler.install([(9, 30)])
     assert ok
     assert scheduler.is_installed()
-    assert scheduler.scheduled_time() == (9, 30)
+    assert scheduler.scheduled_times() == ((9, 30),)
 
     ok, _ = scheduler.uninstall()
     assert ok
     assert not scheduler.is_installed()
-    assert scheduler.scheduled_time() is None
+    assert scheduler.scheduled_times() == ()
     assert not isolated_scheduler.exists()
 
 
@@ -93,7 +121,7 @@ def test_install_pins_claude_when_on_path(
         lambda name: str(fake_claude) if name == "claude" else None,
     )
 
-    ok, msg = scheduler.install(7, 5)
+    ok, msg = scheduler.install([(7, 5)])
     assert ok
     assert "Resolved claude" in msg
     assert scheduler.installed_claude_bin() == str(fake_claude.resolve())
@@ -105,7 +133,7 @@ def test_install_warns_when_claude_missing(
 ) -> None:
     monkeypatch.setattr(scheduler.shutil, "which", lambda _name: None)
 
-    ok, msg = scheduler.install(7, 5)
+    ok, msg = scheduler.install([(7, 5)])
     assert ok
     assert "Warning" in msg
     assert scheduler.installed_claude_bin() is None
@@ -125,7 +153,7 @@ def test_install_surfaces_bootstrap_failure(
 ) -> None:
     monkeypatch.setattr(scheduler, "_bootstrap", lambda: (False, "boom"))
 
-    ok, msg = scheduler.install(7, 5)
+    ok, msg = scheduler.install([(7, 5)])
     assert not ok
     assert "failed to load" in msg
     assert "boom" in msg
@@ -139,7 +167,7 @@ def test_status_snapshot_single_read(
     monkeypatch.setattr(scheduler.shutil, "which", lambda _name: None)
 
     empty = scheduler.status()
-    assert empty == scheduler.Status(installed=False, time=None, claude_bin=None)
+    assert empty == scheduler.Status(installed=False, times=(), claude_bin=None)
 
     fake_claude = tmp_path / "claude"
     fake_claude.write_text("#!/bin/sh\n")
@@ -150,11 +178,11 @@ def test_status_snapshot_single_read(
         lambda name: str(fake_claude) if name == "claude" else None,
     )
 
-    scheduler.install(8, 15)
+    scheduler.install([(8, 15)])
     snap = scheduler.status()
     assert snap == scheduler.Status(
         installed=True,
-        time=(8, 15),
+        times=((8, 15),),
         claude_bin=str(fake_claude.resolve()),
     )
 
