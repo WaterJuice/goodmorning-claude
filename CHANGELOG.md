@@ -1,4 +1,4 @@
-# goodmorning-claude 1.1.0 Beta 1 — 15 Jun 2026
+# goodmorning-claude 1.1.0 - 17 Jun 2026
 
 ## Features
 
