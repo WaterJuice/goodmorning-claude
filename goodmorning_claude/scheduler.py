@@ -11,6 +11,8 @@
 #   ---------------
 #   Apr 2026 - Created
 #   Jun 2026 - Support multiple daily fire times (StartCalendarInterval array)
+#   Jul 2026 - Query launchd for the loaded state; refuse ephemeral installs;
+#              roll the plist back when bootstrap fails
 # ----------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------
@@ -22,6 +24,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +46,10 @@ _PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 _LOG_DIR = Path.home() / "Library" / "Logs"
 _LOG_PATH = _LOG_DIR / "goodmorning-claude.log"
 
+# Roll the log over past this size. A ping writes two short lines, so this is generous
+# enough that a rollover is a once-in-many-years event rather than routine housekeeping.
+_LOG_MAX_BYTES = 1024 * 1024
+
 
 # ----------------------------------------------------------------------------------------
 #   Types
@@ -52,9 +59,17 @@ _LOG_PATH = _LOG_DIR / "goodmorning-claude.log"
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Status:
-    """Snapshot of the installed schedule, built from a single plist read."""
+    """Snapshot of the installed schedule.
+
+    `installed` means a readable plist is on disk; `loaded` means launchd has actually
+    accepted it and will fire it. The two can disagree — a plist that was booted out by
+    hand, or that survived a launchd state reset, is installed but not loaded, and will
+    never fire. Reporting only `installed` would tell the user the schedule is healthy
+    when it is dead, which for a set-and-forget tool is the worst possible lie.
+    """
 
     installed: bool
+    loaded: bool
     times: tuple[tuple[int, int], ...]
     claude_bin: str | None
 
@@ -73,6 +88,26 @@ def install(times: list[tuple[int, int]]) -> tuple[bool, str]:
     """
     times = sorted(set(times))
     vlog(f"install: times={[f'{h:02d}:{m:02d}' for h, m in times]}")
+
+    argv = _run_argv()
+    vlog(f"install: ProgramArguments={argv}")
+
+    # The plist bakes in an absolute path to this executable. If that path is somewhere
+    # transient, launchd will keep firing it right up until the day it is deleted, and
+    # then fail forever in a log nobody reads. Refuse before writing anything.
+    ephemeral = _ephemeral_reason(Path(argv[0]))
+    if ephemeral is not None:
+        vlog(f"install: refusing ephemeral executable {argv[0]}")
+        return False, (
+            f"Refusing to install: goodmorning-claude is running from {ephemeral},"
+            f" which can be deleted at any time.\n\n    {argv[0]}\n\n"
+            "The schedule bakes in that path, so it would silently stop firing once the"
+            " directory is cleaned up. Install it persistently first:\n\n"
+            "    uv tool install goodmorning-claude\n"
+            "    # or: pip install goodmorning-claude\n\n"
+            "then re-run `goodmorning-claude install`."
+        )
+
     vlog(f"install: ensuring directories {_PLIST_PATH.parent} and {_LOG_DIR}")
     _PLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
     _LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -86,9 +121,6 @@ def install(times: list[tuple[int, int]]) -> tuple[bool, str]:
         vlog(f"install: pinned claude → {env[CLAUDE_BIN_ENV]}")
     else:
         vlog("install: `claude` not on PATH; no pin")
-
-    argv = _run_argv()
-    vlog(f"install: ProgramArguments={argv}")
 
     calendar = [{"Hour": hour, "Minute": minute} for hour, minute in times]
     plist: dict[str, object] = {
@@ -108,7 +140,12 @@ def install(times: list[tuple[int, int]]) -> tuple[bool, str]:
     _bootout_quiet()
     ok, msg = _bootstrap()
     if not ok:
-        return False, f"Wrote {_PLIST_PATH} but failed to load: {msg}"
+        # Roll back, so a plist on disk always means a schedule launchd has accepted.
+        # Leaving it behind would make `status` report a healthy schedule that will
+        # never fire.
+        vlog("install: bootstrap failed; removing the plist we just wrote")
+        _PLIST_PATH.unlink(missing_ok=True)
+        return False, f"Failed to load the launchd agent (no changes kept): {msg}"
 
     if CLAUDE_BIN_ENV in env:
         claude_note = f" Resolved claude → {env[CLAUDE_BIN_ENV]}."
@@ -123,11 +160,16 @@ def install(times: list[tuple[int, int]]) -> tuple[bool, str]:
 # ----------------------------------------------------------------------------------------
 def uninstall() -> tuple[bool, str]:
     """Remove the daily schedule. Returns (ok, message)."""
+    # Boot out unconditionally, even with no plist on disk: the agent can still be
+    # loaded in launchd after the file was deleted by hand, and skipping the bootout
+    # would leave it firing with no way for this tool to stop it.
+    vlog("uninstall: booting out any loaded agent")
+    _bootout_quiet()
+
     if not _PLIST_PATH.exists():
         vlog(f"uninstall: nothing at {_PLIST_PATH}")
         return True, "No launchd agent installed."
     vlog(f"uninstall: removing {_PLIST_PATH}")
-    _bootout_quiet()
     _PLIST_PATH.unlink(missing_ok=True)
     return True, f"Removed {_PLIST_PATH}"
 
@@ -136,6 +178,20 @@ def uninstall() -> tuple[bool, str]:
 def is_installed() -> bool:
     """Return True if a readable plist is currently installed."""
     return _load_plist() is not None
+
+
+# ----------------------------------------------------------------------------------------
+def is_loaded() -> bool:
+    """Return True if launchd currently has the agent loaded (and will fire it)."""
+    uid = os.getuid()
+    cmd = ["/bin/launchctl", "print", f"gui/{uid}/{LABEL}"]
+    vlog(f"exec: {' '.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)  # noqa: S603
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    vlog(f"exec: launchctl print exited {result.returncode}")
+    return result.returncode == 0
 
 
 # ----------------------------------------------------------------------------------------
@@ -152,13 +208,41 @@ def installed_claude_bin() -> str | None:
 
 # ----------------------------------------------------------------------------------------
 def status() -> Status:
-    """Return a full status snapshot from a single plist read."""
+    """Return a full status snapshot from a single plist read plus a launchd query."""
     data = _load_plist()
     return Status(
         installed=data is not None,
+        # Only ask launchd when there is a plist to ask about — an uninstalled schedule
+        # cannot be loaded, and this keeps `status` free of a subprocess in that case.
+        loaded=is_loaded() if data is not None else False,
         times=_extract_times(data),
         claude_bin=_extract_claude_bin(data),
     )
+
+
+# ----------------------------------------------------------------------------------------
+def trim_log() -> None:
+    """Roll the launchd log over if it has grown past _LOG_MAX_BYTES.
+
+    launchd appends to this file forever and nothing else rotates it. Called at the top
+    of `run`, before anything is printed, so the current run's output lands in the fresh
+    file. The previous contents are kept as a single `.1` sibling.
+
+    Safe to do while launchd holds the file open: its handle is in append mode, so the
+    next write lands at the (new) end of file rather than leaving a sparse hole.
+    """
+    try:
+        if _LOG_PATH.stat().st_size <= _LOG_MAX_BYTES:
+            return
+    except OSError:
+        return
+
+    vlog(f"trim_log: {_LOG_PATH} exceeded {_LOG_MAX_BYTES} bytes; rolling over")
+    try:
+        _LOG_PATH.replace(_LOG_PATH.with_suffix(_LOG_PATH.suffix + ".1"))
+    except OSError as e:
+        # A log we cannot roll is not worth failing the ping over.
+        vlog(f"trim_log: rollover failed ({e}); leaving the log as is")
 
 
 # ----------------------------------------------------------------------------------------
@@ -197,7 +281,14 @@ def _extract_times(data: dict[str, Any] | None) -> tuple[tuple[int, int], ...]:
         entry_d = cast("dict[str, Any]", entry)
         hour = entry_d.get("Hour")
         minute = entry_d.get("Minute")
-        if isinstance(hour, int) and isinstance(minute, int):
+        # Range-check: the plist is an editable file on disk, and launchd would reject
+        # an out-of-range entry, so echoing one back from `status` would be a lie.
+        if (
+            isinstance(hour, int)
+            and isinstance(minute, int)
+            and 0 <= hour <= 23
+            and 0 <= minute <= 59
+        ):
             times.append((hour, minute))
     return tuple(times)
 
@@ -213,6 +304,47 @@ def _extract_claude_bin(data: dict[str, Any] | None) -> str | None:
     env_d = cast("dict[str, Any]", env)
     value = env_d.get(CLAUDE_BIN_ENV)
     return value if isinstance(value, str) else None
+
+
+# ----------------------------------------------------------------------------------------
+def _uv_cache_roots() -> list[Path]:
+    """Return the directories uv may use as its (prunable) cache."""
+    roots: list[Path] = []
+    env_cache = os.environ.get("UV_CACHE_DIR")
+    if env_cache:
+        roots.append(Path(env_cache))
+    roots.append(Path.home() / ".cache" / "uv")
+    roots.append(Path.home() / "Library" / "Caches" / "uv")
+    return roots
+
+
+# ----------------------------------------------------------------------------------------
+def _ephemeral_reason(exe: Path) -> str | None:
+    """Return a human description if `exe` lives somewhere transient, else None.
+
+    A `uvx goodmorning-claude install` run resolves its own console script into the uv
+    cache (e.g. ~/.cache/uv/archive-v0/<hash>/bin/), which `uv cache clean` and
+    `uv cache prune` are free to delete. The same applies to anything run out of a temp
+    directory. Baking such a path into a LaunchAgent produces a schedule that works
+    perfectly until it silently does not.
+    """
+    try:
+        resolved = exe.resolve()
+    except OSError:
+        return None
+
+    for root in _uv_cache_roots():
+        try:
+            resolved.relative_to(root.resolve())
+        except (OSError, ValueError):
+            continue
+        return "uv's cache (a `uvx` run)"
+
+    try:
+        resolved.relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, ValueError):
+        return None
+    return "a temporary directory"
 
 
 # ----------------------------------------------------------------------------------------

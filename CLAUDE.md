@@ -79,14 +79,35 @@ goodmorning_claude/
 ### The Ping
 - `run` invokes `claude -p "hi"` via subprocess with a 120s timeout
 - Output is captured; stderr is surfaced on non-zero exit
+- `run` calls `scheduler.trim_log()` first: launchd appends to the log forever and
+  nothing else rotates it, so it is rolled to a single `.1` sibling past 1 MB
 
 ### launchd Scheduler
 - Plist written to `~/Library/LaunchAgents/com.waterjuice.goodmorning-claude.plist`
 - Uses `StartCalendarInterval` with `Hour` / `Minute` keys for wall-clock firing
 - Loaded with `launchctl bootstrap gui/<uid>`, unloaded with `launchctl bootout`
 - Stdout/stderr captured to `~/Library/Logs/goodmorning-claude.log`
-- PATH env var is resolved at install time (prepending `claude`'s directory) so the
-  agent works regardless of the user's shell init scripts
+- The `claude` binary is resolved at install time and pinned into the plist as the
+  `GOODMORNING_CLAUDE_BIN` env var, which `run` prefers over a `PATH` lookup. (The
+  plist's `PATH` is just a copy of the install-time `PATH`; nothing is prepended to it.)
+  This is what makes the agent work despite launchd never sourcing shell init scripts.
+
+### Invariants Worth Preserving
+These exist because the tool is meant to be forgotten about — a schedule that silently
+stops firing is the failure mode that matters, so the code refuses to create states it
+cannot report honestly:
+- **A plist on disk means launchd accepted it.** If `launchctl bootstrap` fails,
+  `install` deletes the plist it just wrote rather than leaving a file that `status`
+  would report as a working schedule.
+- **`status` asks launchd, it does not just stat the file.** `Status` carries both
+  `installed` (plist readable) and `loaded` (`launchctl print` succeeds); when they
+  disagree, `status` warns and exits 1.
+- **`install` refuses to run from an ephemeral path.** The plist bakes in an absolute
+  path to this executable, so installing from a `uvx` run (uv's prunable cache) or a
+  temp dir would produce a schedule that works until the directory is cleaned up. See
+  `_ephemeral_reason`.
+- **`uninstall` boots out unconditionally**, even with no plist on disk — the agent can
+  still be loaded after the file was deleted by hand.
 
 ### Platform Check
 - `cli.py` asserts `sys.platform == "darwin"` before dispatching any subcommand

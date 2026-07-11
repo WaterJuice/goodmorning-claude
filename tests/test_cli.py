@@ -77,13 +77,16 @@ def test_status_shows_multiple_times(
         scheduler,
         "status",
         lambda: scheduler.Status(
-            installed=True, times=((7, 5), (12, 5), (17, 5)), claude_bin=None
+            installed=True,
+            loaded=True,
+            times=((7, 5), (12, 10), (17, 15)),
+            claude_bin=None,
         ),
     )
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
-    assert "fires daily at 07:05, 12:05, 17:05" in out
+    assert "fires daily at 07:05, 12:10, 17:15" in out
 
 
 # ----------------------------------------------------------------------------------------
@@ -93,12 +96,33 @@ def test_status_not_installed(
     monkeypatch.setattr(
         scheduler,
         "status",
-        lambda: scheduler.Status(installed=False, times=(), claude_bin=None),
+        lambda: scheduler.Status(
+            installed=False, loaded=False, times=(), claude_bin=None
+        ),
     )
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
     assert "Not installed" in out
+
+
+# ----------------------------------------------------------------------------------------
+def test_status_warns_and_fails_when_plist_present_but_not_loaded(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The schedule cannot fire, so status must not imply that it will.
+    monkeypatch.setattr(
+        scheduler,
+        "status",
+        lambda: scheduler.Status(
+            installed=True, loaded=False, times=((7, 5),), claude_bin=None
+        ),
+    )
+    rc = cli._cmd_status(argparse.Namespace())
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "will NOT fire" in captured.err
+    assert "install" in captured.err
 
 
 # ----------------------------------------------------------------------------------------
@@ -109,7 +133,10 @@ def test_status_installed_with_pinned_claude(
         scheduler,
         "status",
         lambda: scheduler.Status(
-            installed=True, times=((7, 5),), claude_bin="/opt/homebrew/bin/claude"
+            installed=True,
+            loaded=True,
+            times=((7, 5),),
+            claude_bin="/opt/homebrew/bin/claude",
         ),
     )
     rc = cli._cmd_status(argparse.Namespace())
@@ -126,7 +153,9 @@ def test_status_installed_without_pinned_claude(
     monkeypatch.setattr(
         scheduler,
         "status",
-        lambda: scheduler.Status(installed=True, times=((7, 5),), claude_bin=None),
+        lambda: scheduler.Status(
+            installed=True, loaded=True, times=((7, 5),), claude_bin=None
+        ),
     )
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
@@ -233,6 +262,41 @@ def test_run_reports_timeout_with_elapsed(
 
 
 # ----------------------------------------------------------------------------------------
+def test_run_errors_when_claude_not_found(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(scheduler.CLAUDE_BIN_ENV, raising=False)
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
+
+    rc = cli._cmd_run(argparse.Namespace())
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "not found on PATH" in err
+
+
+# ----------------------------------------------------------------------------------------
+def test_run_trims_the_log_before_printing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(scheduler, "trim_log", lambda: calls.append(True))
+    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/fake/claude")
+    monkeypatch.delenv(scheduler.CLAUDE_BIN_ENV, raising=False)
+    monkeypatch.setattr(
+        cli.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="", stderr=""
+        ),
+    )
+
+    rc = cli._cmd_run(argparse.Namespace())
+    capsys.readouterr()
+    assert rc == 0
+    assert calls == [True]
+
+
+# ----------------------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "argv",
     [
@@ -247,3 +311,28 @@ def test_verbose_flag_accepted_in_both_positions(argv: list[str]) -> None:
     args = parser.parse_args(argv)
     assert args.verbose is True
     assert args.command == "install"
+
+
+# ----------------------------------------------------------------------------------------
+def test_license_is_parsed_not_scanned_from_argv(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli.sys, "argv", ["goodmorning-claude", "--license"])
+    rc = cli._main_inner()
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Unlicense" in out
+
+
+# ----------------------------------------------------------------------------------------
+def test_bare_command_does_not_trigger_license(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `--license` used to be matched by scanning sys.argv, so any argument that merely
+    # looked like the flag would print the licence instead of running the command.
+    monkeypatch.setattr(cli.sys, "argv", ["goodmorning-claude"])
+    rc = cli._main_inner()
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "Unlicense" not in out
+    assert "usage:" in out

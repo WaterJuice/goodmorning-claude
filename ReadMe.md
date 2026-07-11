@@ -23,11 +23,13 @@ Claude's usage allowance is measured over a rolling 5-hour window that begins on
 pip install goodmorning-claude
 ```
 
-Or run directly with uv:
+Or with uv:
 
 ```bash
-uvx goodmorning-claude install --time 07:05
+uv tool install goodmorning-claude
 ```
+
+Install it **persistently** — don't schedule it with `uvx`. A `uvx` run's executable lives in uv's cache, which `uv cache prune` is free to delete, and the schedule bakes that path into the LaunchAgent. `install` detects this and refuses, rather than handing you a schedule that quietly stops firing months later.
 
 ## Quick Start
 

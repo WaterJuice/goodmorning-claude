@@ -27,7 +27,9 @@ Times are sorted and de-duplicated, so order does not matter and repeats are col
 |----------------|----------------------------------------------------------------------|
 | `--time`, `-t` | One or more times in `HH:MM` (default: `07:05 12:10 17:15`)           |
 
-Install time also resolves the absolute path to `claude` and prepends its directory to the plist's `PATH` environment variable, so the schedule keeps firing correctly even if `claude` is only on your shell PATH because of an init script (nvm, asdf, Homebrew path munging, etc.).
+Install time also resolves the absolute path to `claude` and pins it into the plist as the `GOODMORNING_CLAUDE_BIN` environment variable, which `run` prefers over a `PATH` lookup. That way the schedule keeps firing even though launchd never sources your shell init scripts — which is exactly where `claude` tends to come from (nvm, asdf, Homebrew path munging, etc.).
+
+`install` refuses to run from an ephemeral location — a `uvx` invocation, or anything under a temp directory — because the plist records an absolute path to the executable, and a path in uv's cache can be removed by `uv cache prune`. Install goodmorning-claude persistently (`uv tool install` or `pip install`) before scheduling it.
 
 ## `uninstall` — Remove the daily schedule
 
@@ -48,6 +50,17 @@ Reports whether the schedule is installed and, if so, at what times it is set to
 ```
 Installed (launchd) — fires daily at 07:05, 12:10, 17:15.
 ```
+
+`status` asks launchd directly whether it has loaded the agent, rather than just checking that the plist file exists. The two can disagree — an agent that was booted out by hand is still "installed" on disk but will never fire. In that case `status` says so and exits `1`:
+
+```
+Installed (launchd) — fires daily at 07:05, 12:10, 17:15.
+
+WARNING: the plist exists but launchd has not loaded it, so the schedule will NOT fire.
+Re-run `goodmorning-claude install` to reload it.
+```
+
+This makes `status` safe to use as a health check (`goodmorning-claude status || ...`).
 
 ## `run` — Fire the ping now
 

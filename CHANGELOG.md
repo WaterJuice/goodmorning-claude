@@ -9,6 +9,35 @@
 
 Existing installs are unaffected until you re-run `install`.
 
+## Fixes
+
+Three ways the schedule could silently stop firing while `status` still reported it as
+healthy:
+
+- **`status` now asks launchd whether the agent is really loaded**, rather than inferring
+  it from the plist file being present. An agent launchd has not loaded — booted out by
+  hand, or left behind by a failed install — will never fire, and `status` used to report
+  it as a working schedule. It now warns and exits `1`.
+- **A failed `install` no longer leaves a plist behind.** If `launchctl bootstrap` fails,
+  the plist written moments earlier is removed, so a plist on disk always means a
+  schedule launchd has accepted.
+- **`install` refuses to run from an ephemeral location.** A `uvx` invocation's executable
+  lives in uv's cache, which `uv cache prune` can delete; because the plist bakes in an
+  absolute path, scheduling from `uvx` produced a schedule that worked right up until the
+  cache was cleaned. `install` now detects this (and temp directories) and tells you to
+  install persistently first. **The previously documented `uvx goodmorning-claude install`
+  is no longer supported — use `uv tool install goodmorning-claude`.**
+
+Also:
+
+- **`uninstall` now boots the agent out unconditionally**, even when no plist is on disk.
+  It could otherwise leave a loaded agent running with no way to stop it.
+- **The launchd log is trimmed.** `run` rolls `~/Library/Logs/goodmorning-claude.log` over
+  to a single `.1` sibling once it passes 1 MB; nothing rotated it before.
+- **`--license` is parsed by argparse** rather than matched by scanning `sys.argv`, so an
+  argument that merely looks like the flag can no longer trigger it.
+- `status` no longer echoes out-of-range fire times back from a hand-edited plist.
+
 # goodmorning-claude 1.1.0 - 17 Jun 2026
 
 ## Features

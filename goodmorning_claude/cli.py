@@ -13,6 +13,8 @@
 #   Apr 2026 - Created
 #   Jun 2026 - install --time now accepts multiple times (default 07:05 12:05 17:05)
 #   Jul 2026 - Default times changed to 07:05 12:10 17:15
+#   Jul 2026 - status reports whether launchd actually loaded the agent; run trims the
+#              log; --license parsed by argparse rather than scanned from argv
 # ----------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------
@@ -195,23 +197,41 @@ def _cmd_uninstall(_args: argparse.Namespace) -> int:
 
 # ----------------------------------------------------------------------------------------
 def _cmd_status(_args: argparse.Namespace) -> int:
-    """Show whether the schedule is installed."""
+    """Show whether the schedule is installed and whether launchd will actually fire it."""
     snap = scheduler.status()
     if not snap.installed:
         print("Not installed (launchd).")
         return 0
+
     if not snap.times:
         print("Installed (launchd) — schedule time unknown.")
     else:
         print(f"Installed (launchd) — fires daily at {_format_times(snap.times)}.")
     if snap.claude_bin is not None:
         print(f"Claude binary: {snap.claude_bin}")
+
+    # A plist on disk that launchd has not loaded will never fire. Say so loudly and
+    # exit non-zero, rather than letting the lines above imply a working schedule.
+    if not snap.loaded:
+        # Keep the warning below the lines it qualifies, even when stdout is a pipe and
+        # the two streams would otherwise flush in the wrong order.
+        sys.stdout.flush()
+        print(
+            "\nWARNING: the plist exists but launchd has not loaded it, so the schedule"
+            " will NOT fire.\nRe-run `goodmorning-claude install` to reload it.",
+            file=sys.stderr,
+        )
+        return 1
+
     return 0
 
 
 # ----------------------------------------------------------------------------------------
 def _cmd_run(_args: argparse.Namespace) -> int:
     """Run the Claude CLI ping now."""
+    # Before printing anything: our stdout is the launchd log, and nothing else rotates it.
+    scheduler.trim_log()
+
     pinned = os.environ.get(scheduler.CLAUDE_BIN_ENV)
     if pinned:
         vlog(f"run: using pinned claude from {scheduler.CLAUDE_BIN_ENV}={pinned}")
@@ -287,16 +307,19 @@ def main() -> int:
 # ----------------------------------------------------------------------------------------
 def _main_inner() -> int:
     """Inner main function that does the actual work."""
-    if "--license" in sys.argv:
-        print(_LICENCE_TEXT)
-        return 0
-
     parser = _create_parser()
     args = parser.parse_args()
 
     set_verbose(bool(getattr(args, "verbose", False)))
     vlog(f"argv: {sys.argv}")
     vlog(f"parsed: {vars(args)}")
+
+    # Handled here rather than by scanning sys.argv, so that a value which merely looks
+    # like the flag cannot trigger it. Kept ahead of the platform check so it, like
+    # --help and --version, still works when building on Linux.
+    if args.license:
+        print(_LICENCE_TEXT)
+        return 0
 
     if args.command is None:
         parser.print_help()

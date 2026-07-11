@@ -41,6 +41,7 @@ def isolated_scheduler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(scheduler, "_LOG_PATH", log_dir / "out.log")
     monkeypatch.setattr(scheduler, "_bootstrap", lambda: (True, ""))
     monkeypatch.setattr(scheduler, "_bootout_quiet", lambda: None)
+    monkeypatch.setattr(scheduler, "is_loaded", lambda: True)
     monkeypatch.setattr(
         scheduler, "_run_argv", lambda: ["/fake/goodmorning-claude", "run"]
     )
@@ -148,16 +149,19 @@ def test_uninstall_when_nothing_installed(isolated_scheduler: Path) -> None:
 
 
 # ----------------------------------------------------------------------------------------
-def test_install_surfaces_bootstrap_failure(
+def test_install_rolls_back_plist_when_bootstrap_fails(
     isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(scheduler, "_bootstrap", lambda: (False, "boom"))
 
     ok, msg = scheduler.install([(7, 5)])
     assert not ok
-    assert "failed to load" in msg
+    assert "Failed to load" in msg
     assert "boom" in msg
-    assert isolated_scheduler.exists()
+    # The plist must NOT survive a failed load: a plist on disk is what `status` reads
+    # to say "installed", and an unloaded agent never fires.
+    assert not isolated_scheduler.exists()
+    assert not scheduler.is_installed()
 
 
 # ----------------------------------------------------------------------------------------
@@ -167,7 +171,9 @@ def test_status_snapshot_single_read(
     monkeypatch.setattr(scheduler.shutil, "which", lambda _name: None)
 
     empty = scheduler.status()
-    assert empty == scheduler.Status(installed=False, times=(), claude_bin=None)
+    assert empty == scheduler.Status(
+        installed=False, loaded=False, times=(), claude_bin=None
+    )
 
     fake_claude = tmp_path / "claude"
     fake_claude.write_text("#!/bin/sh\n")
@@ -182,9 +188,165 @@ def test_status_snapshot_single_read(
     snap = scheduler.status()
     assert snap == scheduler.Status(
         installed=True,
+        loaded=True,
         times=((8, 15),),
         claude_bin=str(fake_claude.resolve()),
     )
+
+
+# ----------------------------------------------------------------------------------------
+def test_status_reports_plist_present_but_not_loaded(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The dangerous state: launchd was booted out (or never took the plist), so the
+    # schedule will never fire even though the file is right there on disk.
+    scheduler.install([(7, 5)])
+    monkeypatch.setattr(scheduler, "is_loaded", lambda: False)
+
+    snap = scheduler.status()
+    assert snap.installed is True
+    assert snap.loaded is False
+
+
+# ----------------------------------------------------------------------------------------
+def test_status_does_not_query_launchd_when_not_installed(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _explode() -> bool:
+        raise AssertionError("is_loaded() must not run without a plist")
+
+    monkeypatch.setattr(scheduler, "is_loaded", _explode)
+    assert scheduler.status().loaded is False
+
+
+# ----------------------------------------------------------------------------------------
+def test_uninstall_boots_out_even_when_plist_missing(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Plist deleted by hand while the agent stayed loaded: uninstall must still boot it
+    # out, or the schedule keeps firing with no way to stop it.
+    booted: list[bool] = []
+    monkeypatch.setattr(scheduler, "_bootout_quiet", lambda: booted.append(True))
+
+    ok, msg = scheduler.uninstall()
+    assert ok
+    assert "No launchd agent" in msg
+    assert booted == [True]
+
+
+# ----------------------------------------------------------------------------------------
+def test_extract_times_rejects_out_of_range_entries(isolated_scheduler: Path) -> None:
+    hand_edited = {
+        "Label": scheduler.LABEL,
+        "StartCalendarInterval": [
+            {"Hour": 99, "Minute": 0},
+            {"Hour": 8, "Minute": 15},
+            {"Hour": 7, "Minute": 60},
+        ],
+    }
+    with isolated_scheduler.open("wb") as f:
+        plistlib.dump(hand_edited, f)
+    assert scheduler.scheduled_times() == ((8, 15),)
+
+
+# ----------------------------------------------------------------------------------------
+def test_install_refuses_ephemeral_uv_cache_executable(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Simulate `uvx goodmorning-claude install`: the console script resolves into uv's
+    # prunable cache, so the plist would bake in a path that can vanish.
+    cache_root = tmp_path / "uv-cache"
+    exe = cache_root / "archive-v0" / "abc123" / "bin" / "goodmorning-claude"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    monkeypatch.setenv("UV_CACHE_DIR", str(cache_root))
+    monkeypatch.setattr(scheduler, "_run_argv", lambda: [str(exe), "run"])
+    # Neutralise the temp-dir rule so this test can only pass via the uv-cache rule.
+    monkeypatch.setattr(scheduler.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+
+    ok, msg = scheduler.install([(7, 5)])
+    assert not ok
+    assert "Refusing to install" in msg
+    assert "uv's cache" in msg
+    assert "uv tool install" in msg
+    # Nothing may be written when we refuse.
+    assert not isolated_scheduler.exists()
+
+
+# ----------------------------------------------------------------------------------------
+def test_install_refuses_executable_in_temp_dir(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    temp_root = tmp_path / "tmp"
+    exe = temp_root / "bin" / "goodmorning-claude"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setattr(scheduler.tempfile, "gettempdir", lambda: str(temp_root))
+    monkeypatch.setattr(scheduler, "_run_argv", lambda: [str(exe), "run"])
+
+    ok, msg = scheduler.install([(7, 5)])
+    assert not ok
+    assert "a temporary directory" in msg
+    assert not isolated_scheduler.exists()
+
+
+# ----------------------------------------------------------------------------------------
+def test_install_allows_persistent_executable(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    persistent = tmp_path / "tools" / "bin" / "goodmorning-claude"
+    persistent.parent.mkdir(parents=True)
+    persistent.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(scheduler, "_run_argv", lambda: [str(persistent), "run"])
+    # pytest's tmp_path is itself inside the system temp dir, so point the temp-dir rule
+    # elsewhere — otherwise this "persistent" binary would (correctly) look ephemeral.
+    monkeypatch.setattr(scheduler.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+
+    ok, _msg = scheduler.install([(7, 5)])
+    assert ok
+    assert isolated_scheduler.exists()
+
+
+# ----------------------------------------------------------------------------------------
+def test_trim_log_rolls_over_when_oversized(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    log_path = tmp_path / "logs" / "out.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(scheduler, "_LOG_PATH", log_path)
+    monkeypatch.setattr(scheduler, "_LOG_MAX_BYTES", 100)
+
+    log_path.write_text("x" * 500)
+    scheduler.trim_log()
+
+    assert not log_path.exists()
+    assert log_path.with_suffix(".log.1").read_text() == "x" * 500
+
+
+# ----------------------------------------------------------------------------------------
+def test_trim_log_leaves_small_log_alone(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    log_path = tmp_path / "logs" / "out.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(scheduler, "_LOG_PATH", log_path)
+    monkeypatch.setattr(scheduler, "_LOG_MAX_BYTES", 100)
+
+    log_path.write_text("small")
+    scheduler.trim_log()
+
+    assert log_path.read_text() == "small"
+    assert not log_path.with_suffix(".log.1").exists()
+
+
+# ----------------------------------------------------------------------------------------
+def test_trim_log_is_a_noop_when_log_absent(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(scheduler, "_LOG_PATH", tmp_path / "nope" / "missing.log")
+    scheduler.trim_log()  # must not raise
 
 
 # ----------------------------------------------------------------------------------------
