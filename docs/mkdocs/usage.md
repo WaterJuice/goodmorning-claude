@@ -8,10 +8,10 @@ goodmorning-claude provides four subcommands for managing and firing the daily p
 goodmorning-claude install [--time HH:MM ...]
 ```
 
-Writes a LaunchAgent plist to `~/Library/LaunchAgents/com.waterjuice.goodmorning-claude.plist` and loads it with `launchctl bootstrap`. The schedule fires at each specified wall-clock time every day. Default is `07:05 12:05 17:05` if `--time` is omitted — three pings spaced ~5 hours apart so each opens a fresh window that carries through to the next.
+Writes a LaunchAgent plist to `~/Library/LaunchAgents/com.waterjuice.goodmorning-claude.plist` and loads it with `launchctl bootstrap`. The schedule fires at each specified wall-clock time every day. Default is `07:05 12:10 17:15` if `--time` is omitted — three pings spaced 5h05m apart, just over the 5-hour window length, so each one lands after the previous window has closed and opens a fresh one that carries through to the next.
 
 ```bash
-# Default: 07:05, 12:05 and 17:05 every day
+# Default: 07:05, 12:10 and 17:15 every day
 goodmorning-claude install
 
 # A single custom time
@@ -25,7 +25,7 @@ Times are sorted and de-duplicated, so order does not matter and repeats are col
 
 | Option         | Description                                                           |
 |----------------|----------------------------------------------------------------------|
-| `--time`, `-t` | One or more times in `HH:MM` (default: `07:05 12:05 17:05`)           |
+| `--time`, `-t` | One or more times in `HH:MM` (default: `07:05 12:10 17:15`)           |
 
 Install time also resolves the absolute path to `claude` and prepends its directory to the plist's `PATH` environment variable, so the schedule keeps firing correctly even if `claude` is only on your shell PATH because of an init script (nvm, asdf, Homebrew path munging, etc.).
 
@@ -46,7 +46,7 @@ goodmorning-claude status
 Reports whether the schedule is installed and, if so, at what times it is set to fire.
 
 ```
-Installed (launchd) — fires daily at 07:05, 12:05, 17:05.
+Installed (launchd) — fires daily at 07:05, 12:10, 17:15.
 ```
 
 ## `run` — Fire the ping now

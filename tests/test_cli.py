@@ -44,8 +44,8 @@ def test_install_defaults_to_three_times(
     rc = cli._cmd_install(args)
     out = capsys.readouterr().out
     assert rc == 0
-    assert captured_times == [(7, 5), (12, 5), (17, 5)]
-    assert "07:05, 12:05, 17:05" in out
+    assert captured_times == [(7, 5), (12, 10), (17, 15)]
+    assert "07:05, 12:10, 17:15" in out
 
 
 # ----------------------------------------------------------------------------------------

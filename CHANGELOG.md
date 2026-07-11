@@ -1,3 +1,14 @@
+# goodmorning-claude 1.2.0 - 11 Jul 2026
+
+## Changes
+
+- **New default schedule** — `install` with no `--time` now fires at 07:05, 12:10 and
+  17:15 (previously 07:05, 12:05 and 17:05). The pings are now spaced 5h05m apart rather
+  than exactly 5 hours, so each one lands just after the previous usage window has closed
+  instead of racing its boundary.
+
+Existing installs are unaffected until you re-run `install`.
+
 # goodmorning-claude 1.1.0 - 17 Jun 2026
 
 ## Features

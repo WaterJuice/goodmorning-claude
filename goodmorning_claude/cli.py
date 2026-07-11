@@ -12,6 +12,7 @@
 #   ---------------
 #   Apr 2026 - Created
 #   Jun 2026 - install --time now accepts multiple times (default 07:05 12:05 17:05)
+#   Jul 2026 - Default times changed to 07:05 12:10 17:15
 # ----------------------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------------------
@@ -40,9 +41,10 @@ _PING_PROMPT = "hi"
 _CLAUDE_CMD = "claude"
 _PING_TIMEOUT = 120
 
-# Default fire times: morning, midday, and late afternoon — spaced ~5 hours apart so
-# each ping opens a fresh usage window that carries through to the next.
-_DEFAULT_TIMES = ((7, 5), (12, 5), (17, 5))
+# Default fire times: morning, midday, and late afternoon. Spaced 5h05m apart — just
+# over the 5-hour window length, so each ping lands after the previous window has
+# closed rather than racing its boundary, and opens a fresh one that carries through.
+_DEFAULT_TIMES = ((7, 5), (12, 10), (17, 15))
 
 _CommandHandler = Callable[[argparse.Namespace], int]
 
@@ -141,7 +143,7 @@ def _create_parser() -> argparse.ArgumentParser:
         metavar="HH:MM",
         help=(
             "One or more times of day to fire the ping, space-separated "
-            "(default: 07:05 12:05 17:05)"
+            "(default: 07:05 12:10 17:15)"
         ),
     )
 
