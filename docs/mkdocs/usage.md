@@ -27,7 +27,9 @@ Times are sorted and de-duplicated, so order does not matter and repeats are col
 |----------------|----------------------------------------------------------------------|
 | `--time`, `-t` | One or more times in `HH:MM` (default: `07:05 12:10 17:15`)           |
 
-Install time also resolves the absolute path to `claude` and pins it into the plist as the `GOODMORNING_CLAUDE_BIN` environment variable, which `run` prefers over a `PATH` lookup. That way the schedule keeps firing even though launchd never sources your shell init scripts — which is exactly where `claude` tends to come from (nvm, asdf, Homebrew path munging, etc.).
+Install time also finds the absolute path to `claude` and pins it into the plist as the `GOODMORNING_CLAUDE_BIN` environment variable, which `run` prefers over a `PATH` lookup. That way the schedule keeps firing even though launchd never sources your shell init scripts — which is exactly where `claude` tends to come from (nvm, asdf, Homebrew path munging, etc.).
+
+The pin follows the symlink rather than resolving through it: `claude` is normally `~/.local/bin/claude` pointing into a versioned directory that Claude Code retargets whenever it updates itself, so pinning the resolved target would leave your schedule stuck on one version — and broken once that version is cleaned up. If a pin does go stale, `run` falls back to a `PATH` lookup and `status` tells you to re-pin.
 
 `install` refuses to run from an ephemeral location — a `uvx` invocation, or anything under a temp directory — because the plist records an absolute path to the executable, and a path in uv's cache can be removed by `uv cache prune`. Install goodmorning-claude persistently (`uv tool install` or `pip install`) before scheduling it.
 
@@ -51,14 +53,24 @@ Reports whether the schedule is installed and, if so, at what times it is set to
 Installed (launchd) — fires daily at 07:05, 12:10, 17:15.
 ```
 
-`status` asks launchd directly whether it has loaded the agent, rather than just checking that the plist file exists. The two can disagree — an agent that was booted out by hand is still "installed" on disk but will never fire. In that case `status` says so and exits `1`:
+`status` verifies the schedule can actually run, rather than just checking that the plist file exists. Three things have to hold, and each can fail on its own:
+
+- launchd has the job **loaded** (asked directly, via `launchctl print`);
+- the **executable** the plist points at still exists;
+- the **pinned Claude binary** still exists.
+
+The second one is the subtle case: launchd registers a job by absolute path and only discovers the path is dead when it tries to spawn it. A schedule whose executable was deleted — by `uv tool upgrade`, a rebuilt venv, a moved install — still reports as loaded, and fails silently at every fire. When something is fatally wrong, `status` says so and exits `1`:
 
 ```
 Installed (launchd) — fires daily at 07:05, 12:10, 17:15.
 
-WARNING: the plist exists but launchd has not loaded it, so the schedule will NOT fire.
-Re-run `goodmorning-claude install` to reload it.
+WARNING: this schedule will NOT fire.
+  - the scheduled executable no longer exists: /Users/you/.local/bin/goodmorning-claude — was goodmorning-claude upgraded, moved, or uninstalled?
+
+Re-run `goodmorning-claude install` to repair it.
 ```
+
+A stale Claude pin is reported as a note rather than a failure, because `run` falls back to a `PATH` lookup and the ping still fires.
 
 This makes `status` safe to use as a health check (`goodmorning-claude status || ...`).
 

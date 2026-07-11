@@ -62,19 +62,33 @@ _LAUNCHCTL_TIMEOUT = 10
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Status:
-    """Snapshot of the installed schedule.
+    """Snapshot of the installed schedule, and of whether it can actually run.
 
-    `installed` means a readable plist is on disk; `loaded` means launchd has actually
-    accepted it and will fire it. The two can disagree — a plist that was booted out by
-    hand, or that survived a launchd state reset, is installed but not loaded, and will
-    never fire. Reporting only `installed` would tell the user the schedule is healthy
-    when it is dead, which for a set-and-forget tool is the worst possible lie.
+    Three separate things have to hold for the ping to fire, and each can fail on its
+    own without disturbing the others — so each is reported separately rather than
+    collapsed into one "installed" boolean:
+
+    - `installed`: a readable plist is on disk.
+    - `loaded`: launchd has the job registered. A plist booted out by hand, or left by a
+      failed install, is installed but not loaded, and will never fire.
+    - `program_exists` / `claude_bin_exists`: the absolute paths the plist records still
+      exist. launchd registers a job by path and only discovers the path is dead when it
+      tries to spawn it — so `loaded` stays True while the job fails at every fire.
+
+    That last one is the subtle case. `launchctl print` reports a job whose program was
+    deleted as perfectly healthy; only stat'ing the path finds it. Since this tool exists
+    to be forgotten about, a schedule that cannot run must never be reported as one that
+    can.
     """
 
     installed: bool
     loaded: bool
     times: tuple[tuple[int, int], ...]
     claude_bin: str | None
+    # Absolute path to the goodmorning-claude executable recorded in ProgramArguments.
+    program: str | None
+    program_exists: bool
+    claude_bin_exists: bool
 
 
 # ----------------------------------------------------------------------------------------
@@ -118,10 +132,15 @@ def install(times: list[tuple[int, int]]) -> tuple[bool, str]:
     env: dict[str, str] = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
     }
+    # Deliberately NOT resolved: `claude` is typically a stable symlink into a versioned
+    # directory (~/.local/bin/claude -> .../versions/2.1.110), and Claude Code retargets
+    # it on every self-update. Resolving would pin the version and leave the schedule
+    # pointing at a directory that the next update deletes. shutil.which already returns
+    # an absolute path, which is all the plist needs.
     claude = shutil.which("claude")
     if claude is not None:
-        env[CLAUDE_BIN_ENV] = str(Path(claude).resolve())
-        vlog(f"install: pinned claude → {env[CLAUDE_BIN_ENV]}")
+        env[CLAUDE_BIN_ENV] = claude
+        vlog(f"install: pinned claude → {claude}")
     else:
         vlog("install: `claude` not on PATH; no pin")
 
@@ -192,9 +211,14 @@ def resolve_claude_bin() -> str | None:
     on PATH. Falls back to a PATH lookup for runs from an ordinary shell.
     """
     pinned = os.environ.get(CLAUDE_BIN_ENV)
-    if pinned:
+    if pinned and Path(pinned).exists():
         vlog(f"run: using pinned claude from {CLAUDE_BIN_ENV}={pinned}")
         return pinned
+    if pinned:
+        # The pin outlived the binary (an uninstall, or a plist written by an older
+        # version that pinned a versioned path). A PATH lookup is far more likely to
+        # succeed than the dead path, so try it rather than failing outright.
+        vlog(f"run: pinned claude {pinned} no longer exists; falling back to PATH")
     return shutil.which("claude")
 
 
@@ -203,13 +227,21 @@ def status() -> Status:
     """Return a full status snapshot from a single plist read plus a launchd query."""
     data = _load_plist()
     installed = data is not None
+    program = _extract_program(data)
+    claude_bin = _extract_claude_bin(data)
     return Status(
         installed=installed,
         # `and` short-circuits, so an uninstalled schedule costs no subprocess: it
         # cannot be loaded, and there is nothing to ask launchd about.
         loaded=installed and is_loaded(),
         times=_extract_times(data),
-        claude_bin=_extract_claude_bin(data),
+        claude_bin=claude_bin,
+        program=program,
+        # A path the plist records but which no longer exists means the job fails at
+        # every fire, silently. Vacuously true when there is no path to check, so the
+        # absence of a pin is not reported as a broken one.
+        program_exists=program is None or Path(program).exists(),
+        claude_bin_exists=claude_bin is None or Path(claude_bin).exists(),
     )
 
 
@@ -284,6 +316,21 @@ def _extract_times(data: dict[str, Any] | None) -> tuple[tuple[int, int], ...]:
         ):
             times.append((hour, minute))
     return tuple(times)
+
+
+# ----------------------------------------------------------------------------------------
+def _extract_program(data: dict[str, Any] | None) -> str | None:
+    """Extract the executable launchd will run (ProgramArguments[0]), or None."""
+    if data is None:
+        return None
+    argv = data.get("ProgramArguments")
+    if not isinstance(argv, list):
+        return None
+    argv_l = cast("list[Any]", argv)
+    if not argv_l:
+        return None
+    first = argv_l[0]
+    return first if isinstance(first, str) else None
 
 
 # ----------------------------------------------------------------------------------------

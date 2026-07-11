@@ -195,7 +195,7 @@ def _cmd_uninstall(_args: argparse.Namespace) -> int:
 
 # ----------------------------------------------------------------------------------------
 def _cmd_status(_args: argparse.Namespace) -> int:
-    """Show whether the schedule is installed and whether launchd will actually fire it."""
+    """Show whether the schedule is installed and whether it can actually fire."""
     snap = scheduler.status()
     if not snap.installed:
         print("Not installed (launchd).")
@@ -208,20 +208,49 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     if snap.claude_bin is not None:
         print(f"Claude binary: {snap.claude_bin}")
 
-    # A plist on disk that launchd has not loaded will never fire. Say so loudly and
-    # exit non-zero, rather than letting the lines above imply a working schedule.
-    if not snap.loaded:
-        # Keep the warning below the lines it qualifies, even when stdout is a pipe and
-        # the two streams would otherwise flush in the wrong order.
-        sys.stdout.flush()
-        print(
-            "\nWARNING: the plist exists but launchd has not loaded it, so the schedule"
-            " will NOT fire.\nRe-run `goodmorning-claude install` to reload it.",
-            file=sys.stderr,
-        )
+    # Keep any warning below the lines it qualifies, even when stdout is a pipe and the
+    # two streams would otherwise flush in the wrong order.
+    sys.stdout.flush()
+
+    fatal = _fatal_problems(snap)
+    if fatal:
+        print("\nWARNING: this schedule will NOT fire.", file=sys.stderr)
+        for problem in fatal:
+            print(f"  - {problem}", file=sys.stderr)
+        print("\nRe-run `goodmorning-claude install` to repair it.", file=sys.stderr)
         return 1
 
+    if not snap.claude_bin_exists:
+        # Not fatal: `run` falls back to a PATH lookup, which is very likely to work.
+        # Still worth saying, because the plist is stale and a reinstall would fix it.
+        print(
+            f"\nNote: the pinned Claude binary no longer exists ({snap.claude_bin}), so"
+            " the ping will fall back to a PATH lookup.\nRe-run `goodmorning-claude"
+            " install` to re-pin it.",
+            file=sys.stderr,
+        )
+
     return 0
+
+
+# ----------------------------------------------------------------------------------------
+def _fatal_problems(snap: scheduler.Status) -> list[str]:
+    """Return every reason the installed schedule cannot fire at all.
+
+    launchd registers a job by absolute path and only discovers the path is dead when it
+    tries to spawn it — so a job whose executable was deleted still reports as loaded and
+    fails silently at every fire. Stat'ing the recorded path is the only way to catch it,
+    and it is what a `uv tool upgrade` or a moved install would otherwise cause.
+    """
+    problems: list[str] = []
+    if not snap.loaded:
+        problems.append("launchd has not loaded the plist.")
+    if not snap.program_exists:
+        problems.append(
+            f"the scheduled executable no longer exists: {snap.program}"
+            " — was goodmorning-claude upgraded, moved, or uninstalled?"
+        )
+    return problems
 
 
 # ----------------------------------------------------------------------------------------

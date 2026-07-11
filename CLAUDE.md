@@ -91,6 +91,11 @@ goodmorning_claude/
   `GOODMORNING_CLAUDE_BIN` env var, which `run` prefers over a `PATH` lookup. (The
   plist's `PATH` is just a copy of the install-time `PATH`; nothing is prepended to it.)
   This is what makes the agent work despite launchd never sourcing shell init scripts.
+- **The pin is deliberately not `resolve()`d.** `claude` is normally a stable symlink
+  into a versioned directory (`~/.local/bin/claude -> .../versions/2.1.110`) that Claude
+  Code retargets on every self-update. Pinning the resolved target would freeze the
+  schedule on one version, and break it outright once that version is pruned. `run` also
+  falls back to a `PATH` lookup if the pin no longer exists, so an old plist self-heals.
 
 ### Invariants Worth Preserving
 These exist because the tool is meant to be forgotten about — a schedule that silently
@@ -102,6 +107,10 @@ cannot report honestly:
 - **`status` asks launchd, it does not just stat the file.** `Status` carries both
   `installed` (plist readable) and `loaded` (`launchctl print` succeeds); when they
   disagree, `status` warns and exits 1.
+- **`status` also stats the paths the plist records.** launchd registers a job by
+  absolute path and only discovers the path is dead when it tries to spawn it, so a job
+  whose executable was deleted still reports as *loaded* and fails silently at every
+  fire. `loaded` alone cannot see this; `program_exists` / `claude_bin_exists` can.
 - **`install` refuses to run from an ephemeral path.** The plist bakes in an absolute
   path to this executable, so installing from a `uvx` run (uv's prunable cache) or a
   temp dir would produce a schedule that works until the directory is cleaned up. See

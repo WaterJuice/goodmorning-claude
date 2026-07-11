@@ -28,6 +28,19 @@ healthy:
   install persistently first. **The previously documented `uvx goodmorning-claude install`
   is no longer supported — use `uv tool install goodmorning-claude`.**
 
+- **The pinned `claude` path is no longer resolved through its symlink.** `claude` is
+  installed as a stable symlink into a versioned directory
+  (`~/.local/bin/claude -> .../versions/2.1.110`) which Claude Code retargets on every
+  self-update. `install` used to pin the *resolved* target, which froze the schedule on
+  whichever version happened to be current — and broke it outright once that version was
+  pruned. The symlink is pinned instead, and `run` falls back to a `PATH` lookup if the
+  pin has gone stale, so plists written by older versions repair themselves.
+- **`status` now checks that the paths in the plist still exist.** launchd registers a
+  job by absolute path and only discovers the path is dead when it tries to spawn it, so
+  a schedule whose executable was deleted — by `uv tool upgrade`, a rebuilt venv, a moved
+  install — still reported as loaded and healthy while failing silently at every fire.
+  `status` now reports that as fatal, and a stale Claude pin as a note.
+
 Also:
 
 - **`uninstall` now boots the agent out unconditionally**, even when no plist is on disk.

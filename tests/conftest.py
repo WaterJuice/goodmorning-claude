@@ -90,9 +90,18 @@ def stub_status(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
         loaded: bool = True,
         times: tuple[tuple[int, int], ...] = ((7, 5),),
         claude_bin: str | None = None,
+        program: str | None = "/usr/local/bin/goodmorning-claude",
+        program_exists: bool = True,
+        claude_bin_exists: bool = True,
     ) -> None:
         snap = scheduler.Status(
-            installed=installed, loaded=loaded, times=times, claude_bin=claude_bin
+            installed=installed,
+            loaded=loaded,
+            times=times,
+            claude_bin=claude_bin,
+            program=program,
+            program_exists=program_exists,
+            claude_bin_exists=claude_bin_exists,
         )
         monkeypatch.setattr(scheduler, "status", lambda: snap)
 

@@ -125,7 +125,35 @@ def test_install_pins_claude_when_on_path(
     ok, msg = scheduler.install([(7, 5)])
     assert ok
     assert "Resolved claude" in msg
-    assert scheduler.status().claude_bin == str(fake_claude.resolve())
+    assert scheduler.status().claude_bin == str(fake_claude)
+
+
+# ----------------------------------------------------------------------------------------
+def test_install_pins_the_symlink_not_the_versioned_target(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Claude Code installs `claude` as a stable symlink into a versioned directory and
+    # retargets it on every self-update. Pinning the resolved target would leave the
+    # schedule pointing at a version that the next update deletes.
+    versioned = tmp_path / "versions" / "2.1.110"
+    versioned.parent.mkdir(parents=True)
+    versioned.write_text("#!/bin/sh\n")
+    versioned.chmod(0o755)
+    symlink = tmp_path / "bin" / "claude"
+    symlink.parent.mkdir(parents=True)
+    symlink.symlink_to(versioned)
+
+    monkeypatch.setattr(
+        scheduler.shutil,
+        "which",
+        lambda name: str(symlink) if name == "claude" else None,
+    )
+
+    ok, _msg = scheduler.install([(7, 5)])
+    assert ok
+    pinned = scheduler.status().claude_bin
+    assert pinned == str(symlink)
+    assert pinned != str(versioned)
 
 
 # ----------------------------------------------------------------------------------------
@@ -172,7 +200,14 @@ def test_status_snapshot_single_read(
 
     empty = scheduler.status()
     assert empty == scheduler.Status(
-        installed=False, loaded=False, times=(), claude_bin=None
+        installed=False,
+        loaded=False,
+        times=(),
+        claude_bin=None,
+        program=None,
+        # Vacuously true: there is no recorded path, so there is no broken one.
+        program_exists=True,
+        claude_bin_exists=True,
     )
 
     fake_claude = tmp_path / "claude"
@@ -190,8 +225,81 @@ def test_status_snapshot_single_read(
         installed=True,
         loaded=True,
         times=((8, 15),),
-        claude_bin=str(fake_claude.resolve()),
+        claude_bin=str(fake_claude),
+        # _run_argv is stubbed by the fixture to a path that does not exist on disk.
+        program="/fake/goodmorning-claude",
+        program_exists=False,
+        claude_bin_exists=True,
     )
+
+
+# ----------------------------------------------------------------------------------------
+def test_status_detects_a_scheduled_executable_that_no_longer_exists(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The state a `uv tool upgrade` leaves behind: launchd still has the job registered,
+    # but the program it would spawn is gone. `loaded` alone cannot see this.
+    real_exe = tmp_path / "goodmorning-claude"
+    real_exe.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(scheduler, "_run_argv", lambda: [str(real_exe), "run"])
+    monkeypatch.setattr(scheduler.shutil, "which", lambda _name: None)
+    # pytest's tmp_path lives inside the system temp dir, which install would otherwise
+    # (correctly) refuse as ephemeral.
+    monkeypatch.setattr(scheduler.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+
+    scheduler.install([(7, 5)])
+    assert scheduler.status().program_exists is True
+
+    real_exe.unlink()
+    snap = scheduler.status()
+    assert snap.loaded is True
+    assert snap.program == str(real_exe)
+    assert snap.program_exists is False
+
+
+# ----------------------------------------------------------------------------------------
+def test_status_detects_a_stale_claude_pin(
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_claude = tmp_path / "claude"
+    fake_claude.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(
+        scheduler.shutil,
+        "which",
+        lambda name: str(fake_claude) if name == "claude" else None,
+    )
+
+    scheduler.install([(7, 5)])
+    assert scheduler.status().claude_bin_exists is True
+
+    fake_claude.unlink()
+    assert scheduler.status().claude_bin_exists is False
+
+
+# ----------------------------------------------------------------------------------------
+def test_resolve_claude_bin_falls_back_when_the_pin_is_dead(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # An old plist (or a Claude self-update) can leave a pin pointing at a deleted
+    # versioned binary. A PATH lookup is far likelier to work than the dead path.
+    on_path = tmp_path / "claude"
+    on_path.write_text("#!/bin/sh\n")
+    monkeypatch.setenv(scheduler.CLAUDE_BIN_ENV, str(tmp_path / "versions" / "gone"))
+    monkeypatch.setattr(scheduler.shutil, "which", lambda _name: str(on_path))
+
+    assert scheduler.resolve_claude_bin() == str(on_path)
+
+
+# ----------------------------------------------------------------------------------------
+def test_resolve_claude_bin_prefers_a_live_pin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pinned = tmp_path / "pinned-claude"
+    pinned.write_text("#!/bin/sh\n")
+    monkeypatch.setenv(scheduler.CLAUDE_BIN_ENV, str(pinned))
+    monkeypatch.setattr(scheduler.shutil, "which", lambda _name: "/should/not/be/used")
+
+    assert scheduler.resolve_claude_bin() == str(pinned)
 
 
 # ----------------------------------------------------------------------------------------

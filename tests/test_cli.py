@@ -20,6 +20,7 @@
 import argparse
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 import pytest
 from goodmorning_claude import cli
 from goodmorning_claude import log as glog
@@ -106,6 +107,35 @@ def test_status_warns_and_fails_when_plist_present_but_not_loaded(
 
 
 # ----------------------------------------------------------------------------------------
+def test_status_fails_when_scheduled_executable_is_gone(
+    stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # launchd reports a job whose program was deleted as loaded; it fails at every fire.
+    # This is the state a `uv tool upgrade` leaves behind.
+    stub_status(loaded=True, program="/gone/goodmorning-claude", program_exists=False)
+    rc = cli._cmd_status(argparse.Namespace())
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "will NOT fire" in captured.err
+    assert "/gone/goodmorning-claude" in captured.err
+
+
+# ----------------------------------------------------------------------------------------
+def test_status_notes_stale_claude_pin_without_failing(
+    stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A stale pin is survivable — `run` falls back to PATH — so this must not claim the
+    # schedule is dead, but it should still say the plist wants re-pinning.
+    stub_status(claude_bin="/old/versions/1.2.3/claude", claude_bin_exists=False)
+    rc = cli._cmd_status(argparse.Namespace())
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "will NOT fire" not in captured.err
+    assert "fall back to a PATH lookup" in captured.err
+    assert "/old/versions/1.2.3/claude" in captured.err
+
+
+# ----------------------------------------------------------------------------------------
 def test_status_installed_with_pinned_claude(
     stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -146,17 +176,21 @@ def test_run_prints_feedback_on_success(
 def test_run_uses_pinned_binary_from_env(
     stub_claude: Callable[..., None],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     stub_claude()
-    # Set after the stub, which clears the env var: the pin must beat the PATH lookup.
-    monkeypatch.setenv(scheduler.CLAUDE_BIN_ENV, "/pinned/claude")
+    # The pin must exist to be used — a dead pin falls back to PATH, which is covered in
+    # test_scheduler. Set after the stub, which clears the env var.
+    pinned = tmp_path / "pinned-claude"
+    pinned.write_text("#!/bin/sh\n")
+    monkeypatch.setenv(scheduler.CLAUDE_BIN_ENV, str(pinned))
     monkeypatch.setattr(scheduler.shutil, "which", lambda _name: "/should/not/be/used")
 
     rc = cli._cmd_run(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
-    assert "/pinned/claude" in out
+    assert str(pinned) in out
     assert "/should/not/be/used" not in out
 
 
