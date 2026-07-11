@@ -19,8 +19,8 @@ healthy:
   hand, or left behind by a failed install — will never fire, and `status` used to report
   it as a working schedule. It now warns and exits `1`.
 - **A failed `install` no longer leaves a plist behind.** If `launchctl bootstrap` fails,
-  the plist written moments earlier is removed, so a plist on disk always means a
-  schedule launchd has accepted.
+  the plist written moments earlier is removed, so a plist on disk always means a schedule
+  launchd has accepted.
 - **`install` refuses to run from an ephemeral location.** A `uvx` invocation's executable
   lives in uv's cache, which `uv cache prune` can delete; because the plist bakes in an
   absolute path, scheduling from `uvx` produced a schedule that worked right up until the

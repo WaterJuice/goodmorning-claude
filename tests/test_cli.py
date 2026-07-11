@@ -19,6 +19,7 @@
 
 import argparse
 import subprocess
+from collections.abc import Callable
 import pytest
 from goodmorning_claude import cli
 from goodmorning_claude import log as glog
@@ -71,18 +72,9 @@ def test_install_accepts_multiple_times_sorted_and_deduped(
 
 # ----------------------------------------------------------------------------------------
 def test_status_shows_multiple_times(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(
-        scheduler,
-        "status",
-        lambda: scheduler.Status(
-            installed=True,
-            loaded=True,
-            times=((7, 5), (12, 10), (17, 15)),
-            claude_bin=None,
-        ),
-    )
+    stub_status(times=((7, 5), (12, 10), (17, 15)))
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
@@ -91,15 +83,9 @@ def test_status_shows_multiple_times(
 
 # ----------------------------------------------------------------------------------------
 def test_status_not_installed(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(
-        scheduler,
-        "status",
-        lambda: scheduler.Status(
-            installed=False, loaded=False, times=(), claude_bin=None
-        ),
-    )
+    stub_status(installed=False, loaded=False, times=())
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
@@ -108,16 +94,10 @@ def test_status_not_installed(
 
 # ----------------------------------------------------------------------------------------
 def test_status_warns_and_fails_when_plist_present_but_not_loaded(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
     # The schedule cannot fire, so status must not imply that it will.
-    monkeypatch.setattr(
-        scheduler,
-        "status",
-        lambda: scheduler.Status(
-            installed=True, loaded=False, times=((7, 5),), claude_bin=None
-        ),
-    )
+    stub_status(loaded=False)
     rc = cli._cmd_status(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == 1
@@ -127,18 +107,9 @@ def test_status_warns_and_fails_when_plist_present_but_not_loaded(
 
 # ----------------------------------------------------------------------------------------
 def test_status_installed_with_pinned_claude(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(
-        scheduler,
-        "status",
-        lambda: scheduler.Status(
-            installed=True,
-            loaded=True,
-            times=((7, 5),),
-            claude_bin="/opt/homebrew/bin/claude",
-        ),
-    )
+    stub_status(claude_bin="/opt/homebrew/bin/claude")
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
@@ -148,15 +119,9 @@ def test_status_installed_with_pinned_claude(
 
 # ----------------------------------------------------------------------------------------
 def test_status_installed_without_pinned_claude(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_status: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(
-        scheduler,
-        "status",
-        lambda: scheduler.Status(
-            installed=True, loaded=True, times=((7, 5),), claude_bin=None
-        ),
-    )
+    stub_status(claude_bin=None)
     rc = cli._cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
     assert rc == 0
@@ -166,17 +131,9 @@ def test_status_installed_without_pinned_claude(
 
 # ----------------------------------------------------------------------------------------
 def test_run_prints_feedback_on_success(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_claude: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/fake/claude")
-    monkeypatch.delenv(scheduler.CLAUDE_BIN_ENV, raising=False)
-    monkeypatch.setattr(
-        cli.subprocess,
-        "run",
-        lambda *_a, **_kw: subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="ok\n", stderr=""
-        ),
-    )
+    stub_claude(stdout="ok\n")
 
     rc = cli._cmd_run(argparse.Namespace())
     captured = capsys.readouterr()
@@ -187,17 +144,14 @@ def test_run_prints_feedback_on_success(
 
 # ----------------------------------------------------------------------------------------
 def test_run_uses_pinned_binary_from_env(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_claude: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    stub_claude()
+    # Set after the stub, which clears the env var: the pin must beat the PATH lookup.
     monkeypatch.setenv(scheduler.CLAUDE_BIN_ENV, "/pinned/claude")
-    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/should/not/be/used")
-    monkeypatch.setattr(
-        cli.subprocess,
-        "run",
-        lambda *_a, **_kw: subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="", stderr=""
-        ),
-    )
+    monkeypatch.setattr(scheduler.shutil, "which", lambda _name: "/should/not/be/used")
 
     rc = cli._cmd_run(argparse.Namespace())
     out = capsys.readouterr().out
@@ -208,17 +162,9 @@ def test_run_uses_pinned_binary_from_env(
 
 # ----------------------------------------------------------------------------------------
 def test_run_reports_failure_with_elapsed(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_claude: Callable[..., None], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/fake/claude")
-    monkeypatch.delenv(scheduler.CLAUDE_BIN_ENV, raising=False)
-    monkeypatch.setattr(
-        cli.subprocess,
-        "run",
-        lambda *_a, **_kw: subprocess.CompletedProcess(
-            args=[], returncode=2, stdout="", stderr="bad token"
-        ),
-    )
+    stub_claude(returncode=2, stderr="bad token")
 
     rc = cli._cmd_run(argparse.Namespace())
     err = capsys.readouterr().err
@@ -244,10 +190,11 @@ def test_verbose_flag_emits_vlog_to_stderr(
 
 # ----------------------------------------------------------------------------------------
 def test_run_reports_timeout_with_elapsed(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_claude: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/fake/claude")
-    monkeypatch.delenv(scheduler.CLAUDE_BIN_ENV, raising=False)
+    stub_claude()
 
     def _raise_timeout(*_a: object, **_kw: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd="claude", timeout=120)
@@ -266,7 +213,7 @@ def test_run_errors_when_claude_not_found(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv(scheduler.CLAUDE_BIN_ENV, raising=False)
-    monkeypatch.setattr(cli.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(scheduler.shutil, "which", lambda _name: None)
 
     rc = cli._cmd_run(argparse.Namespace())
     err = capsys.readouterr().err
@@ -276,19 +223,13 @@ def test_run_errors_when_claude_not_found(
 
 # ----------------------------------------------------------------------------------------
 def test_run_trims_the_log_before_printing(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    stub_claude: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    stub_claude()
     calls: list[bool] = []
     monkeypatch.setattr(scheduler, "trim_log", lambda: calls.append(True))
-    monkeypatch.setattr(cli.shutil, "which", lambda _name: "/fake/claude")
-    monkeypatch.delenv(scheduler.CLAUDE_BIN_ENV, raising=False)
-    monkeypatch.setattr(
-        cli.subprocess,
-        "run",
-        lambda *_a, **_kw: subprocess.CompletedProcess(
-            args=[], returncode=0, stdout="", stderr=""
-        ),
-    )
 
     rc = cli._cmd_run(argparse.Namespace())
     capsys.readouterr()

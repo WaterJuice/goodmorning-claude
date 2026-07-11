@@ -50,6 +50,9 @@ _LOG_PATH = _LOG_DIR / "goodmorning-claude.log"
 # enough that a rollover is a once-in-many-years event rather than routine housekeeping.
 _LOG_MAX_BYTES = 1024 * 1024
 
+# No launchctl call should be able to wedge a scheduled ping indefinitely.
+_LAUNCHCTL_TIMEOUT = 10
+
 
 # ----------------------------------------------------------------------------------------
 #   Types
@@ -175,46 +178,36 @@ def uninstall() -> tuple[bool, str]:
 
 
 # ----------------------------------------------------------------------------------------
-def is_installed() -> bool:
-    """Return True if a readable plist is currently installed."""
-    return _load_plist() is not None
-
-
-# ----------------------------------------------------------------------------------------
 def is_loaded() -> bool:
-    """Return True if launchd currently has the agent loaded (and will fire it)."""
-    uid = os.getuid()
-    cmd = ["/bin/launchctl", "print", f"gui/{uid}/{LABEL}"]
-    vlog(f"exec: {' '.join(cmd)}")
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)  # noqa: S603
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    vlog(f"exec: launchctl print exited {result.returncode}")
-    return result.returncode == 0
+    """Return True if launchd currently has the agent registered."""
+    return _launchctl("print", f"{_domain()}/{LABEL}").returncode == 0
 
 
 # ----------------------------------------------------------------------------------------
-def scheduled_times() -> tuple[tuple[int, int], ...]:
-    """Return the (hour, minute) fire times of the installed schedule, or () if none."""
-    return _extract_times(_load_plist())
+def resolve_claude_bin() -> str | None:
+    """Return the `claude` binary to ping, or None if it cannot be found.
 
-
-# ----------------------------------------------------------------------------------------
-def installed_claude_bin() -> str | None:
-    """Return the absolute claude path embedded in the installed plist, or None."""
-    return _extract_claude_bin(_load_plist())
+    Prefers the absolute path pinned into the plist at install time, which is how a
+    launchd-fired run finds `claude` without the shell init scripts that usually put it
+    on PATH. Falls back to a PATH lookup for runs from an ordinary shell.
+    """
+    pinned = os.environ.get(CLAUDE_BIN_ENV)
+    if pinned:
+        vlog(f"run: using pinned claude from {CLAUDE_BIN_ENV}={pinned}")
+        return pinned
+    return shutil.which("claude")
 
 
 # ----------------------------------------------------------------------------------------
 def status() -> Status:
     """Return a full status snapshot from a single plist read plus a launchd query."""
     data = _load_plist()
+    installed = data is not None
     return Status(
-        installed=data is not None,
-        # Only ask launchd when there is a plist to ask about — an uninstalled schedule
-        # cannot be loaded, and this keeps `status` free of a subprocess in that case.
-        loaded=is_loaded() if data is not None else False,
+        installed=installed,
+        # `and` short-circuits, so an uninstalled schedule costs no subprocess: it
+        # cannot be loaded, and there is nothing to ask launchd about.
+        loaded=installed and is_loaded(),
         times=_extract_times(data),
         claude_bin=_extract_claude_bin(data),
     )
@@ -239,7 +232,7 @@ def trim_log() -> None:
 
     vlog(f"trim_log: {_LOG_PATH} exceeded {_LOG_MAX_BYTES} bytes; rolling over")
     try:
-        _LOG_PATH.replace(_LOG_PATH.with_suffix(_LOG_PATH.suffix + ".1"))
+        _LOG_PATH.replace(_LOG_PATH.with_name(_LOG_PATH.name + ".1"))
     except OSError as e:
         # A log we cannot roll is not worth failing the ping over.
         vlog(f"trim_log: rollover failed ({e}); leaving the log as is")
@@ -307,14 +300,16 @@ def _extract_claude_bin(data: dict[str, Any] | None) -> str | None:
 
 
 # ----------------------------------------------------------------------------------------
-def _uv_cache_roots() -> list[Path]:
-    """Return the directories uv may use as its (prunable) cache."""
-    roots: list[Path] = []
-    env_cache = os.environ.get("UV_CACHE_DIR")
-    if env_cache:
-        roots.append(Path(env_cache))
-    roots.append(Path.home() / ".cache" / "uv")
-    roots.append(Path.home() / "Library" / "Caches" / "uv")
+def _ephemeral_roots() -> list[tuple[Path, str]]:
+    """Return (directory, description) pairs for locations whose contents are transient."""
+    uv_cache = os.environ.get("UV_CACHE_DIR")
+    uv_reason = "uv's cache (a `uvx` run)"
+    roots: list[tuple[Path, str]] = []
+    if uv_cache:
+        roots.append((Path(uv_cache), uv_reason))
+    roots.append((Path.home() / ".cache" / "uv", uv_reason))
+    roots.append((Path.home() / "Library" / "Caches" / "uv", uv_reason))
+    roots.append((Path(tempfile.gettempdir()), "a temporary directory"))
     return roots
 
 
@@ -328,23 +323,11 @@ def _ephemeral_reason(exe: Path) -> str | None:
     directory. Baking such a path into a LaunchAgent produces a schedule that works
     perfectly until it silently does not.
     """
-    try:
-        resolved = exe.resolve()
-    except OSError:
-        return None
-
-    for root in _uv_cache_roots():
-        try:
-            resolved.relative_to(root.resolve())
-        except (OSError, ValueError):
-            continue
-        return "uv's cache (a `uvx` run)"
-
-    try:
-        resolved.relative_to(Path(tempfile.gettempdir()).resolve())
-    except (OSError, ValueError):
-        return None
-    return "a temporary directory"
+    resolved = exe.resolve()
+    for root, reason in _ephemeral_roots():
+        if resolved.is_relative_to(root.resolve()):
+            return reason
+    return None
 
 
 # ----------------------------------------------------------------------------------------
@@ -361,21 +344,49 @@ def _run_argv() -> list[str]:
 
 
 # ----------------------------------------------------------------------------------------
-def _bootstrap() -> tuple[bool, str]:
-    uid = os.getuid()
-    cmd = ["/bin/launchctl", "bootstrap", f"gui/{uid}", str(_PLIST_PATH)]
+def _domain() -> str:
+    """Return this user's launchd GUI domain target."""
+    return f"gui/{os.getuid()}"
+
+
+# ----------------------------------------------------------------------------------------
+def _launchctl(*args: str, capture: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run /bin/launchctl and return the completed process.
+
+    A launchd that never answers must not hang a scheduled ping, so every call is
+    bounded by a timeout; a timeout or a missing binary is reported as a non-zero exit
+    rather than raised, which is what every caller here wants. `capture` is opt-in
+    because only bootstrap needs the output — `print` in particular dumps the job's
+    whole property list, which we would only decode to throw away.
+    """
+    cmd = ["/bin/launchctl", *args]
     vlog(f"exec: {' '.join(cmd)}")
-    result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
-    vlog(f"exec: launchctl bootstrap exited {result.returncode}")
+    try:
+        sink = subprocess.PIPE if capture else subprocess.DEVNULL
+        result = subprocess.run(  # noqa: S603
+            cmd,
+            stdout=sink,
+            stderr=sink,
+            text=True,
+            timeout=_LAUNCHCTL_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        vlog(f"exec: launchctl {args[0]} failed: {e}")
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr=str(e))
+    vlog(f"exec: launchctl {args[0]} exited {result.returncode}")
+    return result
+
+
+# ----------------------------------------------------------------------------------------
+def _bootstrap() -> tuple[bool, str]:
+    """Load the plist into launchd. Returns (ok, error message)."""
+    result = _launchctl("bootstrap", _domain(), str(_PLIST_PATH), capture=True)
     if result.returncode == 0:
         return True, ""
-    return False, result.stderr.strip() or result.stdout.strip()
+    return False, (result.stderr or "").strip() or (result.stdout or "").strip()
 
 
 # ----------------------------------------------------------------------------------------
 def _bootout_quiet() -> None:
-    uid = os.getuid()
-    cmd = ["/bin/launchctl", "bootout", f"gui/{uid}/{LABEL}"]
-    vlog(f"exec: {' '.join(cmd)}")
-    result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
-    vlog(f"exec: launchctl bootout exited {result.returncode}")
+    """Unload the agent, ignoring the common case where it was not loaded."""
+    _launchctl("bootout", f"{_domain()}/{LABEL}")

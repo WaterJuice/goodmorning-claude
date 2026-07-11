@@ -22,8 +22,6 @@
 # ----------------------------------------------------------------------------------------
 
 import argparse
-import os
-import shutil
 import subprocess
 import sys
 import time
@@ -229,13 +227,11 @@ def _cmd_status(_args: argparse.Namespace) -> int:
 # ----------------------------------------------------------------------------------------
 def _cmd_run(_args: argparse.Namespace) -> int:
     """Run the Claude CLI ping now."""
-    # Before printing anything: our stdout is the launchd log, and nothing else rotates it.
+    # Before printing anything: when launchd is our parent, stdout is the log it appends
+    # to forever, and nothing else rotates it. Harmless no-op from an ordinary shell.
     scheduler.trim_log()
 
-    pinned = os.environ.get(scheduler.CLAUDE_BIN_ENV)
-    if pinned:
-        vlog(f"run: using pinned claude from {scheduler.CLAUDE_BIN_ENV}={pinned}")
-    claude_bin = pinned or shutil.which(_CLAUDE_CMD)
+    claude_bin = scheduler.resolve_claude_bin()
     if claude_bin is None:
         print(
             f"'{_CLAUDE_CMD}' not found on PATH. Install the Claude CLI first.",

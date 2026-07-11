@@ -77,7 +77,7 @@ def test_install_writes_multiple_calendar_intervals(isolated_scheduler: Path) ->
         {"Hour": 12, "Minute": 5},
         {"Hour": 17, "Minute": 5},
     ]
-    assert scheduler.scheduled_times() == ((7, 5), (12, 5), (17, 5))
+    assert scheduler.status().times == ((7, 5), (12, 5), (17, 5))
 
 
 # ----------------------------------------------------------------------------------------
@@ -89,23 +89,23 @@ def test_extract_times_reads_legacy_single_dict(isolated_scheduler: Path) -> Non
     }
     with isolated_scheduler.open("wb") as f:
         plistlib.dump(legacy, f)
-    assert scheduler.scheduled_times() == ((8, 15),)
+    assert scheduler.status().times == ((8, 15),)
 
 
 # ----------------------------------------------------------------------------------------
 def test_round_trip_status_reads_back_install_time(isolated_scheduler: Path) -> None:
-    assert not scheduler.is_installed()
-    assert scheduler.scheduled_times() == ()
+    assert not scheduler.status().installed
+    assert scheduler.status().times == ()
 
     ok, _ = scheduler.install([(9, 30)])
     assert ok
-    assert scheduler.is_installed()
-    assert scheduler.scheduled_times() == ((9, 30),)
+    assert scheduler.status().installed
+    assert scheduler.status().times == ((9, 30),)
 
     ok, _ = scheduler.uninstall()
     assert ok
-    assert not scheduler.is_installed()
-    assert scheduler.scheduled_times() == ()
+    assert not scheduler.status().installed
+    assert scheduler.status().times == ()
     assert not isolated_scheduler.exists()
 
 
@@ -125,7 +125,7 @@ def test_install_pins_claude_when_on_path(
     ok, msg = scheduler.install([(7, 5)])
     assert ok
     assert "Resolved claude" in msg
-    assert scheduler.installed_claude_bin() == str(fake_claude.resolve())
+    assert scheduler.status().claude_bin == str(fake_claude.resolve())
 
 
 # ----------------------------------------------------------------------------------------
@@ -137,7 +137,7 @@ def test_install_warns_when_claude_missing(
     ok, msg = scheduler.install([(7, 5)])
     assert ok
     assert "Warning" in msg
-    assert scheduler.installed_claude_bin() is None
+    assert scheduler.status().claude_bin is None
 
 
 # ----------------------------------------------------------------------------------------
@@ -161,7 +161,7 @@ def test_install_rolls_back_plist_when_bootstrap_fails(
     # The plist must NOT survive a failed load: a plist on disk is what `status` reads
     # to say "installed", and an unloaded agent never fires.
     assert not isolated_scheduler.exists()
-    assert not scheduler.is_installed()
+    assert not scheduler.status().installed
 
 
 # ----------------------------------------------------------------------------------------
@@ -246,7 +246,7 @@ def test_extract_times_rejects_out_of_range_entries(isolated_scheduler: Path) ->
     }
     with isolated_scheduler.open("wb") as f:
         plistlib.dump(hand_edited, f)
-    assert scheduler.scheduled_times() == ((8, 15),)
+    assert scheduler.status().times == ((8, 15),)
 
 
 # ----------------------------------------------------------------------------------------
@@ -311,41 +311,39 @@ def test_install_allows_persistent_executable(
 
 # ----------------------------------------------------------------------------------------
 def test_trim_log_rolls_over_when_oversized(
-    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    log_path = tmp_path / "logs" / "out.log"
+    # _LOG_PATH is already redirected into tmp by the conftest autouse fixture.
+    log_path = scheduler._LOG_PATH
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(scheduler, "_LOG_PATH", log_path)
     monkeypatch.setattr(scheduler, "_LOG_MAX_BYTES", 100)
 
     log_path.write_text("x" * 500)
     scheduler.trim_log()
 
     assert not log_path.exists()
-    assert log_path.with_suffix(".log.1").read_text() == "x" * 500
+    assert log_path.with_name(log_path.name + ".1").read_text() == "x" * 500
 
 
 # ----------------------------------------------------------------------------------------
 def test_trim_log_leaves_small_log_alone(
-    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    log_path = tmp_path / "logs" / "out.log"
+    log_path = scheduler._LOG_PATH
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(scheduler, "_LOG_PATH", log_path)
     monkeypatch.setattr(scheduler, "_LOG_MAX_BYTES", 100)
 
     log_path.write_text("small")
     scheduler.trim_log()
 
     assert log_path.read_text() == "small"
-    assert not log_path.with_suffix(".log.1").exists()
+    assert not log_path.with_name(log_path.name + ".1").exists()
 
 
 # ----------------------------------------------------------------------------------------
-def test_trim_log_is_a_noop_when_log_absent(
-    isolated_scheduler: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(scheduler, "_LOG_PATH", tmp_path / "nope" / "missing.log")
+def test_trim_log_is_a_noop_when_log_absent(isolated_scheduler: Path) -> None:
+    # The log path exists only as a path; its parent directory was never created.
+    assert not scheduler._LOG_PATH.exists()
     scheduler.trim_log()  # must not raise
 
 

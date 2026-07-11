@@ -17,7 +17,9 @@
 # ----------------------------------------------------------------------------------------
 
 
+# ----------------------------------------------------------------------------------------
 def _get_version() -> str:
+    """Return the version baked in at build time, or "dev" in a source checkout."""
     try:
         # fmt: off
         from ._version import __version__ as _v  # pyright: ignore[reportMissingImports,reportUnknownVariableType]  # noqa: I001
